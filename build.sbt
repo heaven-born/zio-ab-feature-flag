@@ -10,6 +10,7 @@ lazy val root = rootProject
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % zioVersion,
       "dev.zio" %% "zio-schema" % zioSchemaVersion,
-      "dev.zio" %% "zio-schema-derivation" % zioSchemaVersion
+      "dev.zio" %% "zio-schema-derivation" % zioSchemaVersion,
+      "asm" % "asm" % "3.3.1"
     )
   )
