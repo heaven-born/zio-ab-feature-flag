@@ -1,50 +1,38 @@
 package org.bvakulenko.zio.abff
 
-case class Schema[S](fields: Map[String, TypedField[?, S]])
+case class Schema(fields: Map[String, TypedField[?]])
 
 object Schema:
 
-  val test = Schema[Test](
+  val test = Schema(
     Map(
-      "name" -> TypedField[String, Test](
+      "name" -> TypedField[String](
         "name",
-        _.name,
-        JvmAccessor.virtual[Test]("name", "()Ljava/lang/String;")
       ),
-      "list" -> TypedField[List[String], Test](
+      "list" -> TypedField[List[String]](
         "list",
-        _.list,
-        JvmAccessor.virtual[Test]("list", "()Lscala/collection/immutable/List;")
       )
     )
   )
 
-  val user = Schema[User](
+  val user = Schema(
     Map(
-      "name" -> TypedField[String, User](
+      "name" -> TypedField[String](
         "name",
-        _.name,
-        JvmAccessor.virtual[User]("name", "()Ljava/lang/String;")
       ),
-      "age" -> TypedField[Int, User](
+      "age" -> TypedField[Int](
         "age",
-        _.age,
-        JvmAccessor.virtual[User]("age", "()I")
       )
     )
   )
 
-  val product = Schema[Product](
+  val product = Schema(
     Map(
-      "price" -> TypedField[String, Product](
+      "price" -> TypedField[String](
         "price",
-        _.price,
-        JvmAccessor.virtual[Product]("price", "()Ljava/lang/String;")
       ),
-      "sku" -> TypedField[String, Product](
+      "sku" -> TypedField[String](
         "sku",
-        _.sku,
-        JvmAccessor.virtual[Product]("sku", "()Ljava/lang/String;")
       )
     )
   )

@@ -16,7 +16,7 @@ def Main(): Unit = {
 
   println(raw)
 
-  val typed: Either[String, Expr[User]] =
+  val typed: Either[String, Expr] =
     raw.flatMap(TypeChecker.check(_, Schema.user))
 
   println(typed)

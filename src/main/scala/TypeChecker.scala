@@ -19,11 +19,11 @@ object TypeChecker:
         yield xs :+ x
     }
 
-  private def checkCompare[A, S](
-                                  field: TypedField[A, S],
+  private def checkCompare[A](
+                                  field: TypedField[A],
                                   op: CompareOp,
                                   literal: Literal
-                                ): Either[String, Expr[S]] =
+                                ): Either[String, Expr] =
 
     for
       value <- field.attributeType.decode(literal)
@@ -41,17 +41,17 @@ object TypeChecker:
     yield Expr.Compare(field, op, value)
 
   private def checkIn[A, S](
-                             field: TypedField[A, S],
+                             field: TypedField[A],
                              values: List[Literal]
-                           ): Either[String, Expr[S]] =
+                           ): Either[String, Expr] =
 
     traverse(values, field.attributeType.decode)
       .map(vs => Expr.In(field, vs.toSet))
 
   def check[S](
                 raw: RawExpr,
-                schema: Schema[S]
-              ): Either[String, Expr[S]] =
+                schema: Schema
+              ): Either[String, Expr] =
 
     raw match
 

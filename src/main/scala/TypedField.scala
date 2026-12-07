@@ -28,22 +28,16 @@ object JvmAccessor:
       opcode = Opcodes.INVOKEVIRTUAL
     )
 
-trait TypedField[A, S]:
+trait TypedField[A]:
   def name: String
   def attributeType: AttributeType[A]
-  def get: S => A
-  def jvm: JvmAccessor
 
 object TypedField:
 
-  def apply[A, S](
-                   name: String,
-                   accessor: S => A,
-                   jvm: JvmAccessor
-                 )(using at: AttributeType[A]): TypedField[A, S] =
+  def apply[A](
+                   name: String
+                 )(using at: AttributeType[A]): TypedField[A] =
 
-    new TypedField[A, S]:
+    new TypedField[A]:
       val name: String = name
       val attributeType: AttributeType[A] = at
-      val get = accessor
-      val jvm = jvm
