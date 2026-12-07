@@ -36,7 +36,7 @@ def Main(): Unit = {
 
   println(typed)
 
-  println(schema.interfaceClass)
+  println(schema.fields)
   println(context)
   // to see how IntelliJ IDEA suggests fixing it.
 }

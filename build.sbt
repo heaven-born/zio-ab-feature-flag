@@ -9,8 +9,6 @@ lazy val root = rootProject
     idePackagePrefix := Some("org.bvakulenko.zio.abff"),
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % zioVersion,
-      "dev.zio" %% "zio-schema" % zioSchemaVersion,
-      "dev.zio" %% "zio-schema-derivation" % zioSchemaVersion,
       "org.ow2.asm" % "asm" % "9.11.1"
     )
   )

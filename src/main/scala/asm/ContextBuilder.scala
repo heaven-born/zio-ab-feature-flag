@@ -17,7 +17,7 @@ class ContextBuilder:
 
     fields += ContextField(
       name = name,
-      getterName = s"get$$$index",
+      getterName = s"get$$$name",
       attributeType = attributeType,
       index = index
     )
