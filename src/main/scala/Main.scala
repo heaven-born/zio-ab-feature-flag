@@ -41,7 +41,7 @@ def Main(): Unit = {
 
   val context = schema.create(
     "age" -> 25,
-    "name" -> "IT"
+    "name" -> "IT",
   )
 
 
