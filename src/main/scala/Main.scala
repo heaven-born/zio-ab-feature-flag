@@ -8,6 +8,12 @@ import asm.{ContextBuilder, ExprCompiler}
 def Main(): Unit = {
   //TIP Press <shortcut actionId="ShowIntentionActions"/> with your caret at the highlighted text
 
+
+
+
+  val com = commonFields(List(summon[FeatureAttributes[Test]],summon[FeatureAttributes[User]]))
+  println(com)
+
   val expression =
     """
       |(age > 18 and name = "John")
@@ -53,6 +59,7 @@ def Main(): Unit = {
 
   println(schema.fields)
   println(context)
-  // to see how IntelliJ IDEA suggests fixing it.
+
+
 }
 
