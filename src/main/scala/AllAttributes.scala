@@ -45,7 +45,7 @@ object FeatureInfo:
   inline given derived[K, F]: FeatureInfo[K, F] =
     ${ derivedImpl[K, F] }
 
-  def derivedImpl[K: Type, F: Type](using Quotes): Expr[FeatureInfo[K, F]] =
+  private def derivedImpl[K: Type, F: Type](using Quotes): Expr[FeatureInfo[K, F]] =
     import quotes.reflect.*
 
     val base = TypeRepr.of[K]

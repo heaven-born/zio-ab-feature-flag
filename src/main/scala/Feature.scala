@@ -2,44 +2,81 @@ package org.bvakulenko.zio.abff
 
 import org.objectweb.asm.Type
 import zio.ZIO
+import org.objectweb.asm.{Opcodes, Type}
+
 
 
 trait AttributeType[A]:
   def runtimeClass: Class[?]
-  def asmType: org.objectweb.asm.Type
+  def asmType: Type
   def loadOpcode: Int
   def returnOpcode: Int
+  def decode(value: Literal): Either[String, A]
+  def compare(left: A, right: A): Int
+  def ordering: Option[Ordering[A]]
 
 object AttributeType:
 
   given AttributeType[Int] with
-    def runtimeClass: Class[?] = classOf[Int]
-    def asmType: Type = org.objectweb.asm.Type.INT_TYPE
-    def loadOpcode: Int = org.objectweb.asm.Opcodes.ILOAD
-    def returnOpcode: Int = org.objectweb.asm.Opcodes.IRETURN
+    def runtimeClass = classOf[Int]
+    def asmType = Type.INT_TYPE
+    def loadOpcode = Opcodes.ILOAD
+    def returnOpcode = Opcodes.IRETURN
+    def decode(value: Literal) =
+      value match
+        case Literal.IntValue(v) => Right(v)
+        case _ => Left("Expected Int")
+    def compare(a: Int, b: Int) = a.compare(b)
+    def ordering = Some(Ordering.Int)
+
 
   given AttributeType[Double] with
-    def runtimeClass: Class[?] = classOf[Double]
-    def asmType: Type = org.objectweb.asm.Type.DOUBLE_TYPE
-    def loadOpcode: Int = org.objectweb.asm.Opcodes.DLOAD
-    def returnOpcode: Int = org.objectweb.asm.Opcodes.DRETURN
+    def runtimeClass = classOf[Double]
+    def asmType = Type.DOUBLE_TYPE
+    def loadOpcode = Opcodes.DLOAD
+    def returnOpcode = Opcodes.DRETURN
+    def decode(value: Literal) =
+      value match
+        case Literal.IntValue(v)    => Right(v.toDouble)
+        case Literal.DoubleValue(v) => Right(v)
+        case _ => Left("Expected Double")
+    def compare(a: Double, b: Double) = a.compare(b)
+    def ordering: Option[Ordering[Double]] =
+      Some(summon[Ordering[Double]])
 
   given AttributeType[String] with
-    def runtimeClass: Class[?] = classOf[String]
-    def asmType: Type = org.objectweb.asm.Type.getType(classOf[String])
-    def loadOpcode: Int = org.objectweb.asm.Opcodes.ALOAD
-    def returnOpcode: Int = org.objectweb.asm.Opcodes.ARETURN
+    def runtimeClass = classOf[String]
+    def asmType = Type.getType(classOf[String])
+    def loadOpcode = Opcodes.ALOAD
+    def returnOpcode = Opcodes.ARETURN
+    def decode(value: Literal) =
+      value match
+        case Literal.StringValue(v) => Right(v)
+        case _ => Left("Expected String")
+    def compare(a: String, b: String) = a.compareTo(b)
+    def ordering = Some(Ordering.String)
 
-  given [A]: AttributeType[List[A]] with
-    def runtimeClass: Class[?] = classOf[List[A]]
-    def asmType: Type = org.objectweb.asm.Type.getType(classOf[List[A]])
-    def loadOpcode: Int = org.objectweb.asm.Opcodes.ALOAD
-    def returnOpcode: Int = org.objectweb.asm.Opcodes.ARETURN
+
+  given [A](using elementType: AttributeType[A] ): AttributeType[List[A]] with
+
+    def runtimeClass = classOf[List[?]]
+    def asmType = Type.getType(classOf[List[?]])
+    def loadOpcode = Opcodes.ALOAD
+    def returnOpcode = Opcodes.ARETURN
+    def decode(value: Literal) =
+      Left("List decoding is not supported here")
+    def compare(a: List[A], b: List[A]) =
+      throw new UnsupportedOperationException(
+        "Lists are not comparable"
+      )
+    def ordering = None
 
 case class Test(name: String, list: List[String])
 case class User(name: String, age: Int)
 case class Order(total: String, id: Long)
 case class Product(price: String, sku: String)
+
+case class DefaultContext(nodeId:String = "default")
 
 given FeatureAttributes[Test] = FeatureAttributes[Test](
   "name" -> Call(_.name),
@@ -54,6 +91,9 @@ given FeatureAttributes[Product] = FeatureAttributes[Product](
   "price" -> Call(_.price),
 )
 
+given FeatureAttributes[DefaultContext] = FeatureAttributes[DefaultContext](
+  "nodeId" -> Call(_.nodeId),
+)
 
 trait Call[T,R] {
   def function:T=>R
@@ -79,16 +119,15 @@ object FeatureAttributes {
     }
 }
 
-
 enum Features[T] {
   case NewUser extends Features[Test | User]
 }
 
-trait FeatureService[T[_]] {
+trait FeatureService[T[_],C] {
   def apply[K<:T[F],F](v: K)(using info: FeatureInfo[K,F] ): FeatureOps[F]
 
   trait FeatureOps[F] {
-    def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using AllAttributes[F], FeatureAttributes[G]): ZIO[R, E, A]
+    def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using AllAttributes[F], FeatureAttributes[G]): ZIO[R & C, E, A]
   }
 }
 
@@ -102,10 +141,10 @@ trait ExternalStorage {
 }
 
 
-final class FeatureServiceLive(localStorage: FeatureLocalStorage) extends FeatureService[Features] {
+final class FeatureServiceLive[C](localStorage: FeatureLocalStorage)(using FeatureAttributes[C]) extends FeatureService[Features,C] {
 
   def apply[K <: Features[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
-    def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using ev:  AllAttributes[F], fa: FeatureAttributes[G]): ZIO[R, E, A] = {
+    def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using ev: AllAttributes[F], fa: FeatureAttributes[G]): ZIO[R & C, E, A] = {
       ZIO.debug(fa.fields.keySet) *> open
     }
   }
@@ -116,10 +155,10 @@ final class FeatureServiceLive(localStorage: FeatureLocalStorage) extends Featur
 import zio.*
 import Features.*
 
-object Main extends ZIOAppDefault {
+object MainZio extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Unit] = {
-    val feature: FeatureService[Features] = FeatureServiceLive(new FeatureLocalStorage {})
+    val feature = FeatureServiceLive[DefaultContext](new FeatureLocalStorage {})
 
     val test: User = User("", 6)
 
@@ -129,7 +168,7 @@ object Main extends ZIOAppDefault {
         ZIO.succeed("")
       )
 
-    kk.unit
+    kk.unit.provide(ZLayer.succeed(DefaultContext()))
   }
 }
 
