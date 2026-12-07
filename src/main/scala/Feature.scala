@@ -1,6 +1,5 @@
 package org.bvakulenko.zio.abff
 
-import org.objectweb.asm.Type
 import zio.ZIO
 import org.objectweb.asm.{Opcodes, Type}
 
