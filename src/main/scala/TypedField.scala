@@ -35,9 +35,9 @@ trait TypedField[A]:
 object TypedField:
 
   def apply[A](
-                   name: String
+                   nm: String
                  )(using at: AttributeType[A]): TypedField[A] =
 
     new TypedField[A]:
-      val name: String = name
+      val name: String = nm
       val attributeType: AttributeType[A] = at

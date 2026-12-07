@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff
 
-import asm.ContextBuilder
+import asm.{ContextBuilder, ExprCompiler}
 
 
 //TIP To <b>Run</b> code, press <shortcut actionId="Run"/> or click the <icon src="AllIcons.Actions.Execute"/> icon in the gutter.
@@ -24,15 +24,30 @@ def Main(): Unit = {
   val schema = ContextBuilder()
     .addField("age", summon[AttributeType[Int]])
     .addField("name", summon[AttributeType[String]])
-    .addField("tags", summon[AttributeType[List[String]]])
+    //.addField("tags", summon[AttributeType[List[String]]])
     .build()
+
+  val compiler = new ExprCompiler(schema)
+
+  val age = TypedField[Int]("age")
+  val name = TypedField[String]("name")
+
+  val predicate = compiler.compile(
+    Expr.And(
+      Expr.Compare(age, CompareOp.Gt, 18),
+      Expr.Compare(name, CompareOp.Eq, "IT"),
+    )
+  )
 
   val context = schema.create(
     "age" -> 25,
-    "name" -> "John",
-    "tags" -> List("scala", "zio"),
+    "name" -> "IT"
   )
 
+
+  val result = predicate.test(context)
+
+  println(result) // true
 
   println(typed)
 
