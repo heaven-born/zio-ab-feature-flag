@@ -11,6 +11,6 @@ lazy val root = rootProject
       "dev.zio" %% "zio" % zioVersion,
       "dev.zio" %% "zio-schema" % zioSchemaVersion,
       "dev.zio" %% "zio-schema-derivation" % zioSchemaVersion,
-      "asm" % "asm" % "3.3.1"
+      "org.ow2.asm" % "asm" % "9.11.1"
     )
   )
