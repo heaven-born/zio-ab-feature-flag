@@ -306,7 +306,7 @@ class ExprCompiler(schema: ContextSchema):
       "[Ljava/lang/Object;"
     )
 
-    pushInt(mv, index * 2)
+    AsmUtils.pushInt(mv, index * 2)
 
     mv.visitInsn(AALOAD)
 
@@ -343,7 +343,7 @@ class ExprCompiler(schema: ContextSchema):
       "[Ljava/lang/Object;"
     )
 
-    pushInt(mv, index * 2 + 1)
+    AsmUtils.pushInt(mv, index * 2 + 1)
 
     mv.visitInsn(AALOAD)
 
@@ -411,19 +411,6 @@ class ExprCompiler(schema: ContextSchema):
       )
     }
 
-  private def pushInt(
-                       mv: MethodVisitor,
-                       value: Int
-                     ): Unit =
-
-    if value >= -1 && value <= 5 then
-      mv.visitInsn(ICONST_0 + value)
-    else if value <= Byte.MaxValue && value >= Byte.MinValue then
-      mv.visitIntInsn(BIPUSH, value)
-    else if value <= Short.MaxValue && value >= Short.MinValue then
-      mv.visitIntInsn(SIPUSH, value)
-    else
-      mv.visitLdcInsn(value)
 
   private class DynamicClassLoader(parent: ClassLoader)
     extends ClassLoader(parent):
