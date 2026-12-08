@@ -140,9 +140,9 @@ trait ExternalStorage {
 }
 
 
-final class FeatureServiceLive[C](localStorage: FeatureLocalStorage)(using FeatureAttributes[C]) extends FeatureService[Features,C] {
+final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: FeatureLocalStorage) extends FeatureService[FF,C] {
 
-  def apply[K <: Features[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
+  def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
     def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using ev: AllAttributes[F], fa: FeatureAttributes[G]): ZIO[R & C, E, A] = {
       ZIO.debug(fa.fields.keySet) *> open
     }
@@ -178,9 +178,10 @@ import Features.*
 object MainZio extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Unit] = {
-    val feature = FeatureServiceLive[DefaultContext](new FeatureLocalStorage {})
+    val feature = FeatureServiceLive[Features,DefaultContext](new FeatureLocalStorage {})
 
     val test: User = User("", 6)
+    val product: Product = Product("d","d")
 
     val kk = feature(NewUser)
       .check(test)(
