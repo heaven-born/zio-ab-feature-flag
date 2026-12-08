@@ -2,38 +2,65 @@ package org.bvakulenko.zio.abff
 package `macro`
 
 import scala.quoted.*
-import scala.quoted.{Expr, Quotes, Type}
 
-trait FeatureInfo[K, F]:
+trait FeatureInfo[K, A]:
   def name: String
+  def index: Int
 
 object FeatureInfo:
 
-  inline given derived[K, F]: FeatureInfo[K, F] =
-    ${ derivedImpl[K, F] }
+  inline given derived[K, A]: FeatureInfo[K, A] =
+    ${ derivedImpl[K, A] }
 
-  private def derivedImpl[K: Type, F: Type](using Quotes): Expr[FeatureInfo[K, F]] =
+  private def derivedImpl[K: Type, A: Type](using Quotes): Expr[FeatureInfo[K, A]] =
     import quotes.reflect.*
 
-    val base = TypeRepr.of[K]
-      .baseType(TypeRepr.of[Features].typeSymbol)
+
+    val caseType = TypeRepr.of[K]
+
+    val enumSymbol = caseType.baseClasses
+      .find(_.flags.is(Flags.Enum))
+      .getOrElse {
+        report.errorAndAbort(
+          s"${Type.show[K]} is not an enum case"
+        )
+      }
+
+    val base = caseType.baseType(enumSymbol)
 
     base match
       case AppliedType(_, List(featureType)) =>
-        if !(featureType =:= TypeRepr.of[F]) then
+        if !(featureType =:= TypeRepr.of[A]) then
           report.errorAndAbort(
-            s"Expected ${featureType.show}, got ${Type.show[F]}"
+            s"Expected ${featureType.show}, got ${Type.show[A]}"
           )
-
-        val namek = TypeRepr.of[K].typeSymbol.name
-
-        '{ 
-          new FeatureInfo[K, F] {
-            def name: String = ${ Expr(namek) }
-          }
-        }
 
       case _ =>
         report.errorAndAbort(
-          s"${Type.show[K]} is not a Features case"
+          s"Expected a single type parameter in ${enumSymbol.name}"
         )
+
+    val caseSymbol =
+      caseType.dealias match
+        case TermRef(_, symbol) => symbol
+        case _ => caseType.typeSymbol.name
+
+    val name_ = caseSymbol.stripSuffix("$")
+
+    val cases = enumSymbol.children
+
+    val index_ = cases.indexWhere { symbol =>
+      symbol == caseSymbol ||
+        symbol.name.stripSuffix("$") == name_
+    }
+
+    if index_ < 0 then
+      report.errorAndAbort(
+        s"Cannot find enum case $name_ in ${enumSymbol.name}"
+      )
+
+    '{
+      new FeatureInfo[K, A]:
+        val name: String = ${ Expr(name_) }
+        val index: Int = ${ Expr(index_) }
+    }

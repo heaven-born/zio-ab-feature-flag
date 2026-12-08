@@ -122,31 +122,38 @@ object FeatureAttributes {
 
 enum Features[T] {
   case NewUser extends Features[Test | User]
+  case NewUser2 extends Features[User]
 }
 
 trait FeatureService[T[_],C] {
-  def apply[K<:T[F],F](v: K)(using info: FeatureInfo[K,F] ): FeatureOps[F]
+  def apply[K<:T[F],F](v: K)(using info: FeatureInfo[v.type ,F] ): FeatureOps[F]
 
   trait FeatureOps[F] {
     def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using FeatureAttributes[G], FeatureSchemaOf[T,F,G]): ZIO[R & C, E, A]
   }
 }
 
-trait PredicateCache:
-  def predicates(featureName:String): List[CompiledPredicate]
+trait PredicateCache[F[_]]:
+  def predicates(featureName: String): List[CompiledPredicate]
+
+extension [F[_], A](storage: PredicateCache[F])
+  def predicates[K <: F[A]](using fi: FeatureInfo[K, A]): List[CompiledPredicate] =
+    storage.predicates(fi.name)
+
 
 trait ExternalStorage {
 
 }
 
 
-final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache)(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
+final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache[FF])(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
 
-  def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
+  def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
     def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
       //TODO: add experiment info to open and closed ZIOs
 
+      println(s"index ${info.index}")
       val context = ss.create(gate) //TODO: performance improvement is needed inside create.
       val predicates = localStorage.predicates(info.name)
       val pass = predicates.map(_.test(context)).exists(identity)
