@@ -3,18 +3,17 @@ package `macro`
 
 import scala.quoted.*
 
-trait FeatureInfo[K, A]:
+trait FeatureCaseInfo[K, A]:
   def name: String
   def index: Int
 
-object FeatureInfo:
+object FeatureCaseInfo:
 
-  inline given derived[K, A]: FeatureInfo[K, A] =
+  inline given derived[K, A]: FeatureCaseInfo[K, A] =
     ${ derivedImpl[K, A] }
 
-  private def derivedImpl[K: Type, A: Type](using Quotes): Expr[FeatureInfo[K, A]] =
+  private def derivedImpl[K: Type, A: Type](using Quotes): Expr[FeatureCaseInfo[K, A]] =
     import quotes.reflect.*
-
 
     val caseType = TypeRepr.of[K]
 
@@ -40,27 +39,25 @@ object FeatureInfo:
           s"Expected a single type parameter in ${enumSymbol.name}"
         )
 
-    val caseSymbol =
-      caseType.dealias match
-        case TermRef(_, symbol) => symbol
-        case _ => caseType.typeSymbol.name
-
-    val name_ = caseSymbol.stripSuffix("$")
-
     val cases = enumSymbol.children
 
     val index_ = cases.indexWhere { symbol =>
-      symbol == caseSymbol ||
-        symbol.name.stripSuffix("$") == name_
+      val candidate =
+        if symbol.flags.is(Flags.Module) then
+          symbol.termRef
+        else
+          symbol.typeRef
+
+      candidate =:= caseType
     }
 
     if index_ < 0 then
       report.errorAndAbort(
-        s"Cannot find enum case $name_ in ${enumSymbol.name}"
+        s"Cannot find enum case ${caseType.show} in ${enumSymbol.name}"
       )
 
     '{
-      new FeatureInfo[K, A]:
-        val name: String = ${ Expr(name_) }
+      new FeatureCaseInfo[K, A]:
+        val name: String = ${ Expr(caseType.show) }
         val index: Int = ${ Expr(index_) }
     }

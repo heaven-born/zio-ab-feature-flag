@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff
 
-import `macro`.{ContextSchemas, FeatureInfo, FeatureSchemaOf}
+import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf}
 import asm.{CompiledPredicate, ExprCompiler}
 import zio.ZIO
 import org.objectweb.asm.{Opcodes, Type}
@@ -126,7 +126,7 @@ enum Features[T] {
 }
 
 trait FeatureService[T[_],C] {
-  def apply[K<:T[F],F](v: K)(using info: FeatureInfo[v.type ,F] ): FeatureOps[F]
+  def apply[K<:T[F],F](v: K)(using info: FeatureCaseInfo[v.type ,F] ): FeatureOps[F]
 
   trait FeatureOps[F] {
     def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using FeatureAttributes[G], FeatureSchemaOf[T,F,G]): ZIO[R & C, E, A]
@@ -137,7 +137,7 @@ trait PredicateCache[F[_]]:
   def predicates(featureName: String): List[CompiledPredicate]
 
 extension [F[_], A](storage: PredicateCache[F])
-  def predicates[K <: F[A]](using fi: FeatureInfo[K, A]): List[CompiledPredicate] =
+  def predicates[K <: F[A]](using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
     storage.predicates(fi.name)
 
 
@@ -148,7 +148,7 @@ trait ExternalStorage {
 
 final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache[FF])(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
 
-  def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
+  def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
     def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
       //TODO: add experiment info to open and closed ZIOs
