@@ -85,7 +85,7 @@ given FeatureAttributes[Test] = FeatureAttributes[Test](
 )
 
 given FeatureAttributes[User] = FeatureAttributes[User](
-  "name" -> Call(_.age),
+  "name" -> Call(_.name),
 )
 
 given FeatureAttributes[Product] = FeatureAttributes[Product](
@@ -145,6 +145,7 @@ final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: Predica
   def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
     def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
+      //TODO: add experiment info to open and closed ZIOs
 
       val context = ss.create(gate) //TODO: performance improvement is needed inside create.
       val predicates = localStorage.predicates(info.name)
