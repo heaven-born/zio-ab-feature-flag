@@ -179,10 +179,10 @@ trait ExternalStorage {
 }
 
 
-final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache[FF])(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
+final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache[FF])(using ContextSchemas[FF]) extends FeatureService[FF,C] {
 
   def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
-    def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
+    def check[G <: F,R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
       //TODO: add experiment info to open and closed ZIOs
 
@@ -190,7 +190,7 @@ final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: Predica
       val context = ss.create(gate) //TODO: performance improvement is needed inside create.
       val predicates = localStorage.predicates[v.type]
       val pass = predicates.map(_.test(context)).exists(identity)
-      if (pass) open else close
+      if (pass) control else treatment
     }
   }
 
