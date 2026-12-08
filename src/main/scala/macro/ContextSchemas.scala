@@ -167,6 +167,7 @@ object FeatureSchemaOf:
 
         
         def create(gate: G)(using fa: FeatureAttributes[G]): AnyRef = {
+          //TODO: performance improvement is needed here. We should avoid the lookup.
           val values = schema.fields.map { field =>
             val call = fa.fields(field.name)
             field.name -> call.function(gate)
