@@ -4,7 +4,8 @@ package `macro`
 import scala.quoted.*
 import scala.quoted.{Expr, Quotes, Type}
 
-trait FeatureInfo[K, F]
+trait FeatureInfo[K, F]:
+  def name: String
 
 object FeatureInfo:
 
@@ -24,7 +25,13 @@ object FeatureInfo:
             s"Expected ${featureType.show}, got ${Type.show[F]}"
           )
 
-        '{ new FeatureInfo[K, F] {} }
+        val namek = TypeRepr.of[K].typeSymbol.name
+
+        '{ 
+          new FeatureInfo[K, F] {
+            def name: String = ${ Expr(namek) }
+          }
+        }
 
       case _ =>
         report.errorAndAbort(

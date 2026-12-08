@@ -1,7 +1,7 @@
 package org.bvakulenko.zio.abff
 
-import org.bvakulenko.zio.abff.`macro`.{ContextSchemas, FeatureInfo, FeatureSchemaOf}
-import org.bvakulenko.zio.abff.asm.ExprCompiler
+import `macro`.{ContextSchemas, FeatureInfo, FeatureSchemaOf}
+import asm.{CompiledPredicate, ExprCompiler}
 import zio.ZIO
 import org.objectweb.asm.{Opcodes, Type}
 
@@ -132,30 +132,24 @@ trait FeatureService[T[_],C] {
   }
 }
 
-
-trait FeatureLocalStorage {
-}
-
+trait PredicateCache:
+  def predicates(featureName:String): List[CompiledPredicate]
 
 trait ExternalStorage {
 
 }
 
 
-final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: FeatureLocalStorage)(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
+final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache)(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
 
   def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
     def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
+      //FIXME: add  C (context) to FeatureSchemaOf or something like this.
 
       val context = ss.create(gate) //TODO: performance improvement is needed inside create.
-      //val context = schema.create(
-        //"age" -> 25,
-        //"name" -> "IT",
-      //)
-
-      //ss.schema.fields.map(cf=>fa.)
-      //ZIO.debug(fa.fields.keySet) *> open
-      ???
+      val predicates = localStorage.predicates(info.name)
+      val pass = predicates.map(_.test(context)).exists(identity)
+      if (pass) open else close
     }
   }
 
@@ -189,7 +183,7 @@ import Features.*
 object MainZio extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Unit] = {
-    val feature = FeatureServiceLive[Features,DefaultContext](new FeatureLocalStorage {})
+    val feature = FeatureServiceLive[Features,DefaultContext]((featureName: String) => ???)
 
     val test: User = User("", 6)
     val product: Product = Product("d","d")
