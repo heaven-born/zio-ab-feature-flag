@@ -144,12 +144,34 @@ extension [F[_], A](storage: PredicateCache[F])
     storage.setPredicates(fi.index,predicates)
 
 
+
+case class PredicateCacheLive[F[_]](loader: PredicateLoader[F]) extends PredicateCache [F]{
+  def predicates(futureCaseIndex: Int): List[CompiledPredicate] = {
+    ???
+  }
+
+  def setPredicates (futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate] =
+    ???
+}
+
 trait PredicateLoader[F[_]]:
   def predicates(futureCaseIndex: Int): List[CompiledPredicate]
 
 
-case class PredicateLoaderLive[F[_]](predicateCache: PredicateCache[F]){
-  def predicates(futureCaseIndex: Int): List[CompiledPredicate] = ???
+case class PredicateLoaderLive[F[_]]() extends PredicateLoader[F]{
+  def predicates(futureCaseIndex: Int): List[CompiledPredicate] = {
+    /*FeatureSchemaOf[].
+    val compiler = new ExprCompiler(schema)
+    val age = TypedField[Int]("age")
+    val name = TypedField[String]("name")
+    List(compiler.compile(
+      Expr.And(
+        Expr.Compare(age, CompareOp.Gt, 18),
+        Expr.Compare(name, CompareOp.Eq, "IT"),
+      )
+    ))*/
+    ???
+  }
 }
 
 trait ExternalStorage {
@@ -181,12 +203,10 @@ object MainZio extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Unit] = {
 
-    given ContextSchemas[Features] = ContextSchemas.derived
+    given schemas: ContextSchemas[Features] = ContextSchemas.derived
 
-    val predicateCache = new PredicateCache[Features]{
-      def predicates(futureCaseIndex: Int): List[CompiledPredicate] = ???
-      def setPredicates(futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate] = ???
-    }
+    val predicateCache = new PredicateCacheLive[Features](new PredicateLoaderLive[Features]())
+
     val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
 
 
