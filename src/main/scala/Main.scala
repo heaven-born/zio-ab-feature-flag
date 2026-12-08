@@ -1,6 +1,8 @@
 package org.bvakulenko.zio.abff
 
-import asm.{ContextBuilder, ExprCompiler}
+import asm.{ContextBuilder, ContextSchema, ExprCompiler}
+
+import org.bvakulenko.zio.abff.`macro`.{ContextSchemas, FeatureSchemaOf}
 
 
 //TIP To <b>Run</b> code, press <shortcut actionId="Run"/> or click the <icon src="AllIcons.Actions.Execute"/> icon in the gutter.
@@ -60,6 +62,18 @@ def Main(): Unit = {
   println(schema.fields)
   println(context)
 
+
+  val schemas =
+    summon[ContextSchemas[Features]]
+
+  val allSchemas = schemas.all
+
+  println(allSchemas)
+
+  val newUserSchema =
+    summon[FeatureSchemaOf[Features, Test | User]].schema.fields
+
+  println(newUserSchema)
 
 }
 
