@@ -85,7 +85,7 @@ given FeatureAttributes[Test] = FeatureAttributes[Test](
 )
 
 given FeatureAttributes[User] = FeatureAttributes[User](
-  "name" -> Call(_.name),
+  "name" -> Call(_.age),
 )
 
 given FeatureAttributes[Product] = FeatureAttributes[Product](
@@ -153,28 +153,6 @@ final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: Predica
     }
   }
 
-}
-
-def commonFields(attrList: List[FeatureAttributes[?]]):Set[String] = {
-
-  val commonFieldNames = attrList.map(_.fields.keySet).reduceOption(_ intersect _).getOrElse(Set.empty).toList
-  //println(commonFieldNames) ?
-
-  val kk = commonFieldNames.flatMap(name=>attrList.map(f=>(name,f.fields(name))))
-
-  val kk2 = (for {
-     name <- commonFieldNames
-     commonCalls = attrList.map(a=>a.fields(name))
-     commonAttributeTypes = commonCalls.map(_.tpe).toSet
-  } yield (name,commonAttributeTypes)).toMap
-
-  val sameNameDifferentType = kk2.map(v => (v._1, v._2.size)).filter(_._2 > 1).keys.toList
-
-  if(sameNameDifferentType.nonEmpty){
-    throw new RuntimeException(s"Attribute can't have different types on different objects. Check types for attributes: ${sameNameDifferentType.mkString(" ")} ")
-  }
-
-  kk2.keySet
 }
 
 import zio.*

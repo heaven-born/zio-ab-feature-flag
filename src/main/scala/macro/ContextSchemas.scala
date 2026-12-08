@@ -32,6 +32,7 @@ object ContextSchemaBuilder:
       attributes.map(_.fields(name).tpe).distinct.size > 1
     }
 
+    //TODO: add type names
     if differentTypes.nonEmpty then
       throw new RuntimeException(
         s"Attribute can't have different types: ${differentTypes.mkString(", ")}"
@@ -165,7 +166,7 @@ object FeatureSchemaOf:
               )
             }
 
-        
+
         def create(gate: G)(using fa: FeatureAttributes[G]): AnyRef = {
           //TODO: performance improvement is needed here. We should avoid the lookup.
           val values = schema.fields.map { field =>

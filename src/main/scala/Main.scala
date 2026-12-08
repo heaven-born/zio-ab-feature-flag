@@ -13,8 +13,8 @@ def Main(): Unit = {
 
 
 
-  val com = commonFields(List(summon[FeatureAttributes[Test]],summon[FeatureAttributes[User]]))
-  println(com)
+  //val com = commonFields(List(summon[FeatureAttributes[Test]],summon[FeatureAttributes[User]]))
+  //println(com)
 
   val expression =
     """
