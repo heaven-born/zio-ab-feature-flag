@@ -2,7 +2,7 @@ package org.bvakulenko.zio.abff
 package `macro`
 
 import scala.quoted.*
-
+//TODO: chack maybe we should move the logic inside other macro
 trait AllAttributes[F]:
   def values: List[FeatureAttributes[?]]
   
