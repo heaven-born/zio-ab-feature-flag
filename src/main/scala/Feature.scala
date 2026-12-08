@@ -134,11 +134,11 @@ trait FeatureService[T[_],C] {
 }
 
 trait PredicateCache[F[_]]:
-  def predicates(featureName: String): List[CompiledPredicate]
+  def predicates(futureCaseIndex: Int): List[CompiledPredicate]
 
 extension [F[_], A](storage: PredicateCache[F])
   def predicates[K <: F[A]](using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
-    storage.predicates(fi.name)
+    storage.predicates(fi.index)
 
 
 trait ExternalStorage {
@@ -155,7 +155,7 @@ final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: Predica
 
       println(s"index ${info.index}")
       val context = ss.create(gate) //TODO: performance improvement is needed inside create.
-      val predicates = localStorage.predicates(info.name)
+      val predicates = localStorage.predicates[v.type]
       val pass = predicates.map(_.test(context)).exists(identity)
       if (pass) open else close
     }
@@ -169,7 +169,7 @@ import Features.*
 object MainZio extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Unit] = {
-    val feature = FeatureServiceLive[Features,DefaultContext]((featureName: String) => ???)
+    val feature = FeatureServiceLive[Features,DefaultContext]((ci: Int) => ???)
 
     val test: User = User("", 6)
     val product: Product = Product("d","d")
