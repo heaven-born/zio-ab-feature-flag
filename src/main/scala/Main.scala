@@ -63,9 +63,8 @@ def Main(): Unit = {
   println(context)
 
 
-  val schemas =
-    summon[ContextSchemas[Features]]
-
+  given schemas: ContextSchemas[Features] =  ContextSchemas.derived
+  
   val allSchemas = schemas.all
 
   println(allSchemas)

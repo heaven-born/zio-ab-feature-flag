@@ -135,11 +135,22 @@ trait FeatureService[T[_],C] {
 
 trait PredicateCache[F[_]]:
   def predicates(futureCaseIndex: Int): List[CompiledPredicate]
+  def setPredicates(futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate]
 
 extension [F[_], A](storage: PredicateCache[F])
   def predicates[K <: F[A]](using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
     storage.predicates(fi.index)
+  def setPredicates[K <: F[A]](predicates: List[CompiledPredicate])(using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
+    storage.setPredicates(fi.index,predicates)
 
+
+trait PredicateLoader[F[_]]:
+  def predicates(futureCaseIndex: Int): List[CompiledPredicate]
+
+
+case class PredicateLoaderLive[F[_]](predicateCache: PredicateCache[F]){
+  def predicates(futureCaseIndex: Int): List[CompiledPredicate] = ???
+}
 
 trait ExternalStorage {
 
@@ -169,10 +180,18 @@ import Features.*
 object MainZio extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Unit] = {
-    val feature = FeatureServiceLive[Features,DefaultContext]((ci: Int) => ???)
+
+    given ContextSchemas[Features] = ContextSchemas.derived
+
+    val predicateCache = new PredicateCache[Features]{
+      def predicates(futureCaseIndex: Int): List[CompiledPredicate] = ???
+      def setPredicates(futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate] = ???
+    }
+    val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
+
 
     val test: User = User("", 6)
-    val product: Product = Product("d","d")
+    val product: Product = Product("d", "d")
 
     val kk = feature(NewUser)
       .check(test)(
@@ -187,11 +206,11 @@ object MainZio extends ZIOAppDefault {
 //type U = Test | User
 
 //val attributes: List[Attributes[?]] =
-  //Summoned.derived[U].values
+//Summoned.derived[U].values
 
 
 //inline def summonUnionAttributes[U]: List[Attributes[?]] =
-  //${ summonUnionAttributesImpl[U] }
+//${ summonUnionAttributesImpl[U] }
 
 
 //import scala.quoted.*

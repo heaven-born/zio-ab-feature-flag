@@ -51,7 +51,7 @@ object ContextSchemaBuilder:
 
 object ContextSchemas:
 
-  inline given derived[F[_]]: ContextSchemas[F] =
+  inline def derived[F[_]]: ContextSchemas[F] =
     ${ derivedImpl[F] }
 
   private def derivedImpl[F[_]: Type](
