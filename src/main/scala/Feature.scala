@@ -1,6 +1,7 @@
 package org.bvakulenko.zio.abff
 
 import org.bvakulenko.zio.abff.`macro`.{ContextSchemas, FeatureInfo, FeatureSchemaOf}
+import org.bvakulenko.zio.abff.asm.ExprCompiler
 import zio.ZIO
 import org.objectweb.asm.{Opcodes, Type}
 
@@ -127,7 +128,7 @@ trait FeatureService[T[_],C] {
   def apply[K<:T[F],F](v: K)(using info: FeatureInfo[K,F] ): FeatureOps[F]
 
   trait FeatureOps[F] {
-    def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using AllAttributes[F], FeatureAttributes[G], FeatureSchemaOf[T,F]): ZIO[R & C, E, A]
+    def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using AllAttributes[F], FeatureAttributes[G], FeatureSchemaOf[T,F,G]): ZIO[R & C, E, A]
   }
 }
 
@@ -144,8 +145,17 @@ trait ExternalStorage {
 final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: FeatureLocalStorage)(using cs: ContextSchemas[FF]) extends FeatureService[FF,C] {
 
   def apply[K <: FF[F], F] (v: K) (using info: FeatureInfo[K, F]):FeatureOps[F] = new FeatureOps[F] {
-    def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using ev: AllAttributes[F], fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F]): ZIO[R & C, E, A] = {
-      ZIO.debug(fa.fields.keySet) *> open
+    def check[G <: F,R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using ev: AllAttributes[F], fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
+
+      val context = ss.create(gate)
+      //val context = schema.create(
+        //"age" -> 25,
+        //"name" -> "IT",
+      //)
+
+      //ss.schema.fields.map(cf=>fa.)
+      //ZIO.debug(fa.fields.keySet) *> open
+      ???
     }
   }
 

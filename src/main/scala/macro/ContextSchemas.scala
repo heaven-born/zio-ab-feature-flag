@@ -12,8 +12,9 @@ case class FeatureSchema[F[_], A](
 trait ContextSchemas[F[_]]:
   def all: List[FeatureSchema[F, ?]]
 
-trait FeatureSchemaOf[F[_], A]:
+trait FeatureSchemaOf[F[_], A, G<:A]:
   def schema: ContextSchema
+  def create(gate: G)(using FeatureAttributes[G]): AnyRef
 
 
 
@@ -110,12 +111,12 @@ object ContextSchemas:
 
 object FeatureSchemaOf:
 
-  inline given derived[F[_], A]: FeatureSchemaOf[F, A] =
-    ${ derivedImpl[F, A] }
+  inline given derived[F[_], A, G<:A]: FeatureSchemaOf[F, A, G] =
+    ${ derivedImpl[F, A, G] }
 
-  private def derivedImpl[F[_] : Type, A: Type](
+  private def derivedImpl[F[_] : Type, A: Type, G <: A : Type](
                                                  using Quotes
-                                               ): Expr[FeatureSchemaOf[F, A]] =
+                                               ): Expr[FeatureSchemaOf[F, A, G]] =
 
     import quotes.reflect.*
 
@@ -152,7 +153,7 @@ object FeatureSchemaOf:
       }
 
     '{
-      new FeatureSchemaOf[F, A]:
+      new FeatureSchemaOf[F, A ,G]:
 
         val schema: ContextSchema =
           $schemas.all
@@ -163,4 +164,13 @@ object FeatureSchemaOf:
                 s"Schema not found: ${$caseName}"
               )
             }
+
+        
+        def create(gate: G)(using fa: FeatureAttributes[G]): AnyRef = {
+          val values = schema.fields.map { field =>
+            val call = fa.fields(field.name)
+            field.name -> call.function(gate)
+          }
+          schema.create(values *)
+        }
     }

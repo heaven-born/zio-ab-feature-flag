@@ -71,9 +71,12 @@ def Main(): Unit = {
   println(allSchemas)
 
   val newUserSchema =
-    summon[FeatureSchemaOf[Features, Test | User]].schema.fields
+    summon[FeatureSchemaOf[Features, Test | User, User]]
 
-  println(newUserSchema)
+  val user = User("",5)
+  val obj = newUserSchema.create(user)
+
+  println(obj)
 
 }
 
