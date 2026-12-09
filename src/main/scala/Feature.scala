@@ -195,22 +195,22 @@ case class PredicateCacheLive[F[_]](ref : Ref[Map[Int, List[CompiledPredicate]]]
 
 object PredicateCacheLive {
 
-  def layer[F[_]:TagK]: ZLayer[PredicateLoader[F], Nothing, PredicateCache[F]] =
+  def layer[F[_]:TagK]: ZLayer[DataService[F], Nothing, PredicateCache[F]] =
     ZLayer.fromZIO {
       for
         ref <- Ref.make(Map.empty[Int, List[CompiledPredicate]])
-        loader <- ZIO.service[PredicateLoader[F]]
+        loader <- ZIO.service[DataService[F]]
         loaded = loader.allPredicates()
         _ <- ref.set(loaded)
       yield PredicateCacheLive[F](ref)
     }
 }
 
-trait PredicateLoader[F[_]]:
+trait DataService[F[_]]:
   def allPredicates(): Map[Int,List[CompiledPredicate]]
 
 
-case class PredicateLoaderLive[F[_]]() extends PredicateLoader[F]{
+case class DataServiceLive[F[_]]() extends DataService[F]{
   def allPredicates(): Map[Int,List[CompiledPredicate]] = {
     /*FeatureSchemaOf[].
     val compiler = new ExprCompiler(schema)
@@ -226,8 +226,8 @@ case class PredicateLoaderLive[F[_]]() extends PredicateLoader[F]{
   }
 }
 
-object PredicateLoaderLive {
-   def layer[F[_]:TagK]: ULayer[PredicateLoaderLive[F]] = ZLayer.succeed(PredicateLoaderLive[F]())
+object DataServiceLive {
+   def layer[F[_]:TagK]: ULayer[DataServiceLive[F]] = ZLayer.succeed(DataServiceLive[F]())
 }
 
 trait ExternalStorage {
@@ -293,7 +293,7 @@ object MainZio extends ZIOAppDefault {
 
     given schemas: ContextSchemas[Features] = ContextSchemas.derived
 
-    val layer =  PredicateLoaderLive.layer[Features] >>> PredicateCacheLive.layer[Features] >>> FeatureServiceLive.layer[Features,DefaultContext]
+    val layer =  DataServiceLive.layer[Features] >>> PredicateCacheLive.layer[Features] >>> FeatureServiceLive.layer[Features,DefaultContext]
 
     //val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
     import scala.compiletime.testing.{typeChecks, typeCheckErrors}
