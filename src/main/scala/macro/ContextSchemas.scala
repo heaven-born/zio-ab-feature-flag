@@ -14,13 +14,13 @@ trait ContextSchemas[F[_]]:
 
 trait FeatureSchemaOf[F[_], A, G<:A]:
   def schema: ContextSchema
-  def create(gate: G)(using FeatureAttributes[G]): AnyRef
+  def create(gate: G)(using FeatureAttributes[G,?]): AnyRef
 
 
 
 object ContextSchemaBuilder:
 
-  def build(attributes: List[FeatureAttributes[?]]): ContextSchema =
+  def build(attributes: List[FeatureAttributes[?,?]]): ContextSchema =
 
     val commonNames =
       attributes
@@ -167,7 +167,7 @@ object FeatureSchemaOf:
             }
 
 
-        def create(gate: G)(using fa: FeatureAttributes[G]): AnyRef = {
+        def create(gate: G)(using fa: FeatureAttributes[G,?]): AnyRef = {
           //TODO: performance improvement is needed here. We should avoid the lookup.
           val values = schema.fields.map { field =>
             val call = fa.fields(field.name)

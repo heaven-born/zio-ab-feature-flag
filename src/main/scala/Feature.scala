@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff
 
-import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf}
+import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf, TupleIntersection}
 import asm.{CompiledPredicate, ExprCompiler}
 
 import zio.{Ref, Tag, TagK, ULayer, ZIO, ZLayer}
@@ -80,20 +80,20 @@ case class Product(price: String, sku: String)
 
 case class DefaultContext(nodeId:String = "default")
 
-given FeatureAttributes[Test] = FeatureAttributes[Test](
+given FeatureAttributes[Test,"test"] = FeatureAttributes[Test,"test"](
   "name" -> Call(_.name),
   "list" -> Call(_.list)
 )
 
-given FeatureAttributes[User] = FeatureAttributes[User](
+given FeatureAttributes[User,"user"] = FeatureAttributes[User,"user"](
   "name" -> Call(_.name),
 )
 
-given FeatureAttributes[Product] = FeatureAttributes[Product](
+given FeatureAttributes[Product,"product"] = FeatureAttributes[Product,"product"](
   "price" -> Call(_.price),
 )
 
-given FeatureAttributes[DefaultContext] = FeatureAttributes[DefaultContext](
+given FeatureAttributes[DefaultContext,"node"] = FeatureAttributes[DefaultContext,"node"](
   "nodeId" -> Call(_.nodeId),
 )
 
@@ -110,13 +110,13 @@ object Call {
     }
 }
 
-trait FeatureAttributes[T] {
+trait FeatureAttributes[T,KIND<:String] {
   val fields: Map[String, Call[T,?] ]
 }
 
 object FeatureAttributes {
-  def apply[T](attributes: (String, Call[T,?]) *): FeatureAttributes[T] =
-    new FeatureAttributes[T] {
+  def apply[T,KIND<:String](attributes: (String, Call[T,?]) *): FeatureAttributes[T,KIND] =
+    new FeatureAttributes[T,KIND] {
       val fields: Map[String, Call[T,?]] = attributes.toMap
     }
 }
@@ -124,13 +124,15 @@ object FeatureAttributes {
 enum Features[T] {
   case NewUser extends Features[Test | User]
   case NewUser2 extends Features[User]
+  case NewUser3 extends Features[User & Product]
 }
 
 trait FeatureService[T[_],C] {
   def apply[K<:T[F],F](v: K)(using info: FeatureCaseInfo[v.type ,F] ): FeatureOps[F]
 
   trait FeatureOps[F] {
-    def check[G <: F, R, E, A](gate: G)(open: ZIO[R, E, A], close: ZIO[R, E, A])(using FeatureAttributes[G], FeatureSchemaOf[T,F,G]): ZIO[R & C, E, A]
+    def check[G <: F, R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using FeatureAttributes[G,?], FeatureSchemaOf[T,F,G]): ZIO[R & C, E, A]
+    def checkAll[G <: Tuple, R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using TupleIntersection[G,F], FeatureSchemaOf[T,F,F]): ZIO[R & C, E, A]
   }
 }
 
@@ -194,10 +196,10 @@ trait ExternalStorage {
 }
 
 
-final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: PredicateCache[FF])(using ContextSchemas[FF]) extends FeatureService[FF,C] {
+final class FeatureServiceLive[FF[_],C](localStorage: PredicateCache[FF])(using ContextSchemas[FF], FeatureAttributes[C,?]) extends FeatureService[FF,C] {
 
   def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
-    def check[G <: F,R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using fa: FeatureAttributes[G], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
+    def check[G <: F,R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using fa: FeatureAttributes[G,?], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
       //TODO: add experiment info to open and closed ZIOs
 
@@ -207,13 +209,14 @@ final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: Predica
       val pass = predicates.map(_.test(context)).exists(identity)
       if (pass) control else treatment
     }
+
+    def checkAll[G <: Tuple, R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using TupleIntersection[G,F], FeatureSchemaOf[FF,F,F]): ZIO[R & C, E, A] = ???
   }
 
 }
 
 object FeatureServiceLive {
-  def layer[F[_]: {TagK, ContextSchemas},C:{Tag,FeatureAttributes}]: ZLayer[PredicateCache[F], Nothing, FeatureService[F, C]] = ZLayer.fromZIO(
-    for {
+  def layer[F[_]: {TagK, ContextSchemas},C:{Tag}](using FeatureAttributes[C,?]): ZLayer[PredicateCache[F], Nothing, FeatureService[F, C]] = ZLayer.fromZIO( for {
       cache <- ZIO.service[PredicateCache[F]]
     } yield FeatureServiceLive[F,C](cache)
   )
@@ -240,14 +243,18 @@ object MainZio extends ZIOAppDefault {
     val layer =  PredicateLoaderLive.layer[Features] >>> PredicateCacheLive.layer[Features] >>> FeatureServiceLive.layer[Features,DefaultContext]
 
     //val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
+    import scala.compiletime.testing.{typeChecks, typeCheckErrors}
 
-    val test: User = User("", 6)
+    val user: User = User("", 6)
+    val test: Test = Test("",List())
     val product: Product = Product("d", "d")
+
+    //assert(!typeChecks("""val x: Int = "строка" """))
 
      val kk = for {
        feature <- ZIO.service[FeatureService[Features, DefaultContext]]
        kk = feature(NewUser)
-         .check(test)(
+         .check(user)(
            ZIO.succeed(""),
            ZIO.succeed("")
          )
