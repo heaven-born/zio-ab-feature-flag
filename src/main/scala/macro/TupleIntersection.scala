@@ -53,13 +53,41 @@ object TupleIntersection:
       intersection <:< targetType &&
         targetType <:< intersection
 
+
+    def tupleElements(tpe: TypeRepr): List[TypeRepr] =
+      tpe.dealias match
+        case t if t.typeSymbol == emptyTupleSymbol =>
+          Nil
+
+        case AppliedType(tycon, args)
+          if tycon.typeSymbol == consSymbol && args.size == 2 =>
+          args.head :: tupleElements(args(1))
+
+        case AppliedType(tycon, args)
+          if tycon.typeSymbol.fullName.matches("scala.Tuple[0-9]+") =>
+          args
+
+        case other =>
+          report.errorAndAbort(s"Expected a tuple type, got: ${other.show}")
+
+    def intersectionElements(tpe: TypeRepr): List[TypeRepr] =
+      tpe.dealias match
+        case AndType(left, right) =>
+          intersectionElements(left) ++ intersectionElements(right)
+
+        case other =>
+          List(other)
+
+    def formatTypes(types: List[TypeRepr], separator: String): String =
+      types.map(_.show).mkString(separator)
+
     if !equivalent then
       report.errorAndAbort(
-        s"""Tuple intersection does not match F.
-           |Tuple: ${tupleType.show}
-           |Intersection: ${intersection.show}
-           |Expected: ${targetType.show}
-           |""".stripMargin
+        s"""Wrong feature context parameter set.
+           |Found: ${formatTypes(tupleElements(tupleType), ", ")}
+           |Expected: ${formatTypes(intersectionElements(targetType), ", ")}
+         """.stripMargin
       )
 
+    //| Intersection: ${intersection.show}
     '{ new TupleIntersection[G, F] {} }
