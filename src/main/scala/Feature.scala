@@ -1,11 +1,12 @@
 package org.bvakulenko.zio.abff
 
-import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf, Shape, ShapeDetector, TupleIntersection}
+import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf, TupleIntersection}
 import asm.{CompiledPredicate, ExprCompiler}
 
 import zio.{Ref, Tag, TagK, ULayer, ZIO, ZLayer}
 import org.objectweb.asm.{Opcodes, Type}
 
+import scala.compiletime.{summonFrom, summonInline}
 import scala.util.NotGiven
 
 
@@ -126,35 +127,53 @@ object FeatureAttributes {
 enum Features[T] {
   case NewUser extends Features[Test | User]
   case NewUser2 extends Features[User]
-  case NewUser3 extends Features[User & Product]
+  case NewUser3 extends Features[(User , Product)]
 }
 
 
 trait FeatureService[T[_],C] {
 
-  def apply[K <: T[F], F](v: K)(using
-                                info: FeatureCaseInfo[v.type, F]
+  def apply[K <: T[F], F](v: K)(using info: FeatureCaseInfo[v.type, F]
   ): FeatureOps[F]
 
-  trait FeatureOps[F] {
-    def check[G <: F, R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using FeatureAttributes[G,?], FeatureSchemaOf[T,F,G]): ZIO[R & C, E, A]
-    def checkTuple[G <: Tuple, R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using  TupleIntersection[G,F], FeatureSchemaOf[T,F,F]): ZIO[R & C, E, A]
-  }
-    
-}
+  trait FeatureOps[F]:
 
-object FeatureService:
+    inline def check[G <: F, R, E, A](gate: G)(
+      control: ZIO[R, E, A],
+      treatment: ZIO[R, E, A]
+    ): ZIO[R & C, E, A] = {
+      summonFrom {
+        case tuple: (G <:< Tuple) =>
+          checkTupleImpl(gate)(control, treatment)(
+            using tuple, summonInline[FeatureSchemaOf[T, F, F]]
+          )
+        case feature: (G <:< F) =>
+          checkFeatureImpl(gate)(control, treatment)(
+            using feature, summonInline[FeatureAttributes[G, ?]], summonInline[FeatureSchemaOf[T, F, G]]
+          )
+        case _ =>
+          scala.compiletime.error("Context must be either a Tuple or a subtype of F")
+      }
+    }
 
-  extension [T[_], C, F](ops: FeatureService[T, C]#FeatureOps[F])
-
-    def check[G <: Tuple, R, E, A](gate: G)(
+    protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
     )(using
-      TupleIntersection[G, F],
+      G <:< Tuple,
       FeatureSchemaOf[T, F, F]
-                                  ): ZIO[R & C, E, A] =
-      ops.checkTuple(gate)(control, treatment)
+                                            ): ZIO[R & C, E, A]
+
+    protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
+      control: ZIO[R, E, A],
+      treatment: ZIO[R, E, A]
+    )(using
+      G <:< F,
+      FeatureAttributes[G, ?],
+      FeatureSchemaOf[T, F, G]
+                                              ): ZIO[R & C, E, A]
+    
+}
 
 trait PredicateCache[F[_]]:
   def predicates(futureCaseIndex: Int): List[CompiledPredicate]
@@ -218,8 +237,21 @@ trait ExternalStorage {
 
 final class FeatureServiceLive[FF[_],C](localStorage: PredicateCache[FF])(using ContextSchemas[FF], FeatureAttributes[C,?]) extends FeatureService[FF,C] {
 
-  def apply[K <: FF[F], F, SHAPE <: Shape ] (v: K) (using info: FeatureCaseInfo[v.type, F], shape: ShapeDetector[F]):FeatureOps[F] = new FeatureOps[F] {
-    def check[G <: F,R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using  fa: FeatureAttributes[G,?], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
+  def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
+    //def check[G <: F,R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using  fa: FeatureAttributes[G,?], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
+    //}
+
+    protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
+      control: ZIO[R, E, A],
+      treatment: ZIO[R, E, A]
+    )(using ev: G <:< Tuple, ss: FeatureSchemaOf[FF, F, F] ): ZIO[R & C, E, A] = ???
+
+
+    protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
+      control: ZIO[R, E, A],
+      treatment: ZIO[R, E, A]
+    )(using ev: G <:< F, fa: FeatureAttributes[G, ?], ss: FeatureSchemaOf[FF, F, G] ): ZIO[R & C, E, A] = {
+
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
       //TODO: add experiment info to open and closed ZIOs
 
@@ -230,8 +262,9 @@ final class FeatureServiceLive[FF[_],C](localStorage: PredicateCache[FF])(using 
       if (pass) control else treatment
     }
 
-    def checkAll[G <: Tuple, R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using TupleIntersection[G,F], FeatureSchemaOf[FF,F,F]): ZIO[R & C, E, A] = ???
   }
+
+
 
 }
 
@@ -273,8 +306,8 @@ object MainZio extends ZIOAppDefault {
 
      val kk = for {
        feature <- ZIO.service[FeatureService[Features, DefaultContext]]
-       kk = feature(NewUser3)
-         .check(user,test)(
+       kk = feature(NewUser)
+         .check(test)(
            ZIO.succeed(""),
            ZIO.succeed("")
          )
