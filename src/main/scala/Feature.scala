@@ -2,7 +2,8 @@ package org.bvakulenko.zio.abff
 
 import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf}
 import asm.{CompiledPredicate, ExprCompiler}
-import zio.ZIO
+
+import zio.{Ref, Tag, TagK, ULayer, ZIO, ZLayer}
 import org.objectweb.asm.{Opcodes, Type}
 
 
@@ -135,31 +136,41 @@ trait FeatureService[T[_],C] {
 
 trait PredicateCache[F[_]]:
   def predicates(futureCaseIndex: Int): List[CompiledPredicate]
-  def setPredicates(futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate]
+  //def setPredicates(futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate]
 
 extension [F[_], A](storage: PredicateCache[F])
   def predicates[K <: F[A]](using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
     storage.predicates(fi.index)
-  def setPredicates[K <: F[A]](predicates: List[CompiledPredicate])(using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
-    storage.setPredicates(fi.index,predicates)
+  //def setPredicates[K <: F[A]](predicates: List[CompiledPredicate])(using fi: FeatureCaseInfo[K, A]): List[CompiledPredicate] =
+    //storage.setPredicates(fi.index,predicates)
 
 
 
-case class PredicateCacheLive[F[_]](loader: PredicateLoader[F]) extends PredicateCache [F]{
+case class PredicateCacheLive[F[_]](ref : Ref[Map[Int, List[CompiledPredicate]]]) extends PredicateCache [F]{
   def predicates(futureCaseIndex: Int): List[CompiledPredicate] = {
     ???
   }
+}
 
-  def setPredicates (futureCaseIndex: Int, predicates: List[CompiledPredicate]): List[CompiledPredicate] =
-    ???
+object PredicateCacheLive {
+
+  def layer[F[_]:TagK]: ZLayer[PredicateLoader[F], Nothing, PredicateCache[F]] =
+    ZLayer.fromZIO {
+      for
+        ref <- Ref.make(Map.empty[Int, List[CompiledPredicate]])
+        loader <- ZIO.service[PredicateLoader[F]]
+        loaded = loader.allPredicates()
+        _ <- ref.set(loaded)
+      yield PredicateCacheLive[F](ref)
+    }
 }
 
 trait PredicateLoader[F[_]]:
-  def predicates(futureCaseIndex: Int): List[CompiledPredicate]
+  def allPredicates(): Map[Int,List[CompiledPredicate]]
 
 
 case class PredicateLoaderLive[F[_]]() extends PredicateLoader[F]{
-  def predicates(futureCaseIndex: Int): List[CompiledPredicate] = {
+  def allPredicates(): Map[Int,List[CompiledPredicate]] = {
     /*FeatureSchemaOf[].
     val compiler = new ExprCompiler(schema)
     val age = TypedField[Int]("age")
@@ -172,6 +183,10 @@ case class PredicateLoaderLive[F[_]]() extends PredicateLoader[F]{
     ))*/
     ???
   }
+}
+
+object PredicateLoaderLive {
+   def layer[F[_]:TagK]: ULayer[PredicateLoaderLive[F]] = ZLayer.succeed(PredicateLoaderLive[F]())
 }
 
 trait ExternalStorage {
@@ -196,6 +211,23 @@ final class FeatureServiceLive[FF[_],C: FeatureAttributes](localStorage: Predica
 
 }
 
+object FeatureServiceLive {
+  def layer[F[_]: {TagK, ContextSchemas},C:{Tag,FeatureAttributes}]: ZLayer[PredicateCache[F], Nothing, FeatureService[F, C]] = ZLayer.fromZIO(
+    for {
+      cache <- ZIO.service[PredicateCache[F]]
+    } yield FeatureServiceLive[F,C](cache)
+  )
+
+}
+
+
+//object FeatureServiceLive {
+  //def layer[F[_]]: ULayer[PredicateLoaderLive[F]] = ZLayer.succeed(
+    //new PredicateLoaderLive[F]()
+  //
+// )
+//}
+
 import zio.*
 import Features.*
 
@@ -205,21 +237,23 @@ object MainZio extends ZIOAppDefault {
 
     given schemas: ContextSchemas[Features] = ContextSchemas.derived
 
-    val predicateCache = new PredicateCacheLive[Features](new PredicateLoaderLive[Features]())
+    val layer =  PredicateLoaderLive.layer[Features] >>> PredicateCacheLive.layer[Features] >>> FeatureServiceLive.layer[Features,DefaultContext]
 
-    val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
-
+    //val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
 
     val test: User = User("", 6)
     val product: Product = Product("d", "d")
 
-    val kk = feature(NewUser)
-      .check(test)(
-        ZIO.succeed(""),
-        ZIO.succeed("")
-      )
+     val kk = for {
+       feature <- ZIO.service[FeatureService[Features, DefaultContext]]
+       kk = feature(NewUser)
+         .check(test)(
+           ZIO.succeed(""),
+           ZIO.succeed("")
+         )
+     } yield ()
 
-    kk.unit.provide(ZLayer.succeed(DefaultContext()))
+    kk.unit.provide(layer)
   }
 }
 
