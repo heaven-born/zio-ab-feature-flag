@@ -1,0 +1,138 @@
+/** Helpers for flag configs (the JSON the backend checks and stores) and feature descriptions. */
+
+export const TOTAL_WEIGHT = 100000
+
+export const clone = (value) => JSON.parse(JSON.stringify(value))
+
+/** A new flag for a feature: off, serving the feature's default. A boolean one serves true when on and false
+  * when off: the Basic mode's "on" and "off". */
+export function newFlag(description) {
+  const { type, default: fallback } = description.variation
+  const variations = type === 'boolean' ? [...BOOLEAN_VARIATIONS] : [fallback]
+  const index = Math.max(0, variations.findIndex((v) => JSON.stringify(v) === JSON.stringify(fallback)))
+  const boolean = type === 'boolean'
+  return {
+    feature: description.feature,
+    on: false,
+    variations,
+    rules: [],
+    fallthrough: { variation: boolean ? 1 : index },
+    offVariation: boolean ? 0 : index
+  }
+}
+
+export function formatValue(value) {
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
+/** A boolean flag has exactly two variations, false and true, in this order: the UI shows no variation editor
+  * for it, and labels its variations by value alone. */
+export const BOOLEAN_VARIATIONS = [false, true]
+
+export const isStandardBoolean = (variations) =>
+  variations.length === 2 && variations[0] === false && variations[1] === true
+
+/** Turns a boolean flag with other variations (made outside the UI, say [true] or [true, false]) into [false, true],
+  * keeping what every rule, target and rollout serves. Variations that are not booleans serve false. */
+export function toStandardBoolean(config) {
+  const index = (i) => (config.variations[i] === true ? 1 : 0)
+  for (const s of [...config.rules, config.fallthrough]) {
+    if (s.variation !== undefined) s.variation = index(s.variation)
+    if (s.rollout) {
+      const weights = [0, 0]
+      for (const w of s.rollout.weights) weights[index(w.variation)] += w.weight
+      s.rollout.weights = weights.map((weight, variation) => ({ variation, weight }))
+    }
+  }
+  config.offVariation = index(config.offVariation)
+  const targets = [[], []]
+  for (const t of config.targets ?? []) targets[index(t.variation)].push(...t.values)
+  const attribute = config.targets?.[0]?.attribute
+  config.targets = targets
+    .map((values, variation) => ({ variation, values, ...(attribute ? { attribute } : {}) }))
+    .filter((t) => t.values.length > 0)
+  config.variations = [...BOOLEAN_VARIATIONS]
+}
+
+export function variationLabel(variations, index) {
+  if (isStandardBoolean(variations)) return String(variations[index])
+  return index < variations.length ? `#${index} ${formatValue(variations[index])}` : `#${index} (missing)`
+}
+
+/** Where a variation is used: rules, the fallthrough, the off variation, rollout weights, targets. */
+function serves(config) {
+  return [...config.rules, config.fallthrough]
+}
+
+export function isReferenced(config, index) {
+  if (config.offVariation === index) return true
+  if ((config.targets ?? []).some((t) => t.variation === index && t.values.length > 0)) return true
+  return serves(config).some(
+    (s) => s.variation === index || (s.rollout?.weights ?? []).some((w) => w.variation === index && w.weight > 0)
+  )
+}
+
+/** Removes an unreferenced variation and shifts the indices after it. */
+export function removeVariation(config, index) {
+  const shift = (i) => (i > index ? i - 1 : i)
+  config.variations.splice(index, 1)
+  config.offVariation = shift(config.offVariation)
+  config.targets = (config.targets ?? []).filter((t) => t.variation !== index).map((t) => ({ ...t, variation: shift(t.variation) }))
+  for (const s of serves(config)) {
+    if (s.variation !== undefined) s.variation = shift(s.variation)
+    if (s.rollout) {
+      s.rollout.weights = s.rollout.weights.filter((w) => w.variation !== index).map((w) => ({ ...w, variation: shift(w.variation) }))
+    }
+  }
+}
+
+/** Fields a rollout can bucket by, and the default one (the single key attribute). */
+export function bucketFields(fields) {
+  return fields.filter((f) => f.type === 'string' || f.type === 'int')
+}
+
+export const keyFields = (fields) => fields.filter((f) => f.key && (f.type === 'string' || f.type === 'int'))
+
+/** "3 minutes ago" */
+export function ago(iso) {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  const units = [[86400, 'day'], [3600, 'hour'], [60, 'minute']]
+  for (const [size, unit] of units) {
+    const n = Math.floor(seconds / size)
+    if (n >= 1) return `${n} ${unit}${n > 1 ? 's' : ''} ago`
+  }
+  return 'just now'
+}
+
+export function keyField(fields) {
+  const keys = fields.filter((f) => f.key)
+  return keys.length === 1 ? keys[0] : null
+}
+
+/** A field's name in rules: bare when no other kind has it, else kind.name (as the server resolves it). */
+export function fieldRef(fields, field) {
+  return fields.filter((f) => f.name === field.name).length === 1 ? field.name : `${field.kind}.${field.name}`
+}
+
+export function resolveField(fields, ref) {
+  const [a, b] = ref.split('.')
+  if (b !== undefined) return fields.find((f) => f.kind === a && f.name === b)
+  const matching = fields.filter((f) => f.name === a)
+  return matching.length === 1 ? matching[0] : undefined
+}
+
+export function stripEmpty(config) {
+  const copy = clone(config)
+  for (const rule of copy.rules) delete rule._key
+  copy.targets = (copy.targets ?? []).filter((t) => t.values.length > 0)
+  for (const t of copy.targets) if (!t.attribute) delete t.attribute
+  if (copy.targets.length === 0) delete copy.targets
+  for (const s of [...copy.rules, copy.fallthrough]) {
+    if (s.rollout) {
+      delete s.variation
+      if (s.rollout.seed === null || s.rollout.seed === '') delete s.rollout.seed
+      if (!s.rollout.bucketBy) delete s.rollout.bucketBy
+    } else delete s.rollout
+  }
+  return copy
+}

@@ -1,0 +1,336 @@
+<script>
+  import { untrack } from 'svelte'
+  import { api, listHash } from './api.js'
+  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
+  import TargetsEditor from './TargetsEditor.svelte'
+  import PreviewPanel from './PreviewPanel.svelte'
+  import VariationsEditor from './VariationsEditor.svelte'
+  import RuleEditor from './RuleEditor.svelte'
+  import ServeEditor from './ServeEditor.svelte'
+  import SimpleEditor from './SimpleEditor.svelte'
+  import { MODES, fits, reduce, simpler, simplest } from './modes.js'
+
+  let { env, service, name, changes } = $props()
+
+  let view = $state(null) // the feature from the server, with its saved flag
+  let pending = $state(null) // a newer version from the server, while there are unsaved changes
+  let loadError = $state(null)
+  let draft = $state(null) // the flag being edited
+  let original = $state('') // the draft as loaded, to tell unsaved changes
+  let generation = $state(0) // remounts the editors when the draft is replaced
+  let saving = $state(false)
+  let saveErrors = $state([])
+  let notice = $state(null)
+  let segments = $state([])
+  let nextKey = 0
+
+  // The editor's mode (modes.js): the one last picked for this flag, if it shows the flag, else the simplest that does
+  let mode = $state('basic')
+  let downgrade = $state(null) // { mode, config, dropped }: a switch to a simpler mode, waiting for a confirmation
+  const modeKey = () => `flag-mode:${env}/${service}/${name}`
+  const type = $derived(view?.description.variation.type)
+
+  const normalized = (config) => JSON.stringify(stripEmpty(config))
+  const dirty = $derived(draft !== null && normalized(draft) !== original)
+  const fields = $derived(view?.description.fields ?? [])
+  const kinds = $derived([...new Set(fields.map((f) => f.kind))])
+
+  $effect(() => {
+    changes
+    untrack(() => load())
+  })
+
+  async function load() {
+    try {
+      const [fresh, allSegments] = await Promise.all([api.feature(env, service, name), api.segments(env)])
+      segments = allSegments
+      loadError = null
+      if (view && dirty && fresh.flag?.version !== view.flag?.version) pending = fresh
+      else apply(fresh)
+    } catch (e) {
+      loadError = e.message
+    }
+  }
+
+  function apply(fresh) {
+    const config = fresh.flag ? clone(fresh.flag.config) : newFlag(fresh.description)
+    config.targets ??= []
+    view = fresh
+    pending = null
+    if (draft === null || normalized(config) !== normalized(draft)) {
+      config.rules.forEach((r) => (r._key = nextKey++))
+      draft = config
+      generation++
+      const type = fresh.description.variation.type
+      const picked = localStorage.getItem(modeKey())
+      mode = picked && fits(config, picked, type) ? picked : simplest(config, type)
+      downgrade = null
+    }
+    original = fresh.flag ? normalized(fresh.flag.config) : normalized(draft)
+  }
+
+  function discard() {
+    draft = null
+    saveErrors = []
+    apply(view)
+  }
+
+  async function save() {
+    saving = true
+    saveErrors = []
+    try {
+      apply(await api.saveFlag(env, service, name, stripEmpty(draft)))
+      flash(`Saved: apps in ${env} get it now`)
+    } catch (e) {
+      saveErrors = e.errors
+    } finally {
+      saving = false
+    }
+  }
+
+  async function deleteFlag() {
+    if (!confirm(`Delete the flag of ${service} / ${name} in ${env}? Its apps will serve the default again.`)) return
+    try {
+      await api.deleteFlag(env, service, name)
+      draft = null
+      apply(await api.feature(env, service, name))
+      flash('Flag deleted')
+    } catch (e) {
+      saveErrors = e.errors
+    }
+  }
+
+  async function deleteFeature() {
+    if (!confirm(`Delete the feature ${service} / ${name} and its flag in ${env}? An app that still has it publishes it again when it starts.`)) return
+    try {
+      await api.deleteFeature(env, service, name)
+      location.hash = listHash(env)
+    } catch (e) {
+      saveErrors = e.errors
+    }
+  }
+
+  function flash(message) {
+    notice = message
+    setTimeout(() => (notice = null), 2500)
+  }
+
+  function switchMode(target) {
+    downgrade = null
+    if (target === mode) return
+    if (simpler(target, mode)) {
+      const reduced = reduce(draft, target, type)
+      if (reduced.dropped.length) {
+        downgrade = { mode: target, ...reduced }
+        return
+      }
+    }
+    setMode(target)
+  }
+
+  function setMode(target, config = null) {
+    if (config) draft = config
+    mode = target
+    localStorage.setItem(modeKey(), target)
+    downgrade = null
+    generation++
+  }
+
+  function addRule() {
+    draft.rules.push({ _key: nextKey++, rule: '', variation: draft.variations.length > 1 ? 1 : 0 })
+  }
+
+  function move(index, by) {
+    const [rule] = draft.rules.splice(index, 1)
+    draft.rules.splice(index + by, 0, rule)
+  }
+</script>
+
+{#if loadError && !view}
+  <a href={listHash(env)}>← Features</a>
+  <div class="alert error">{loadError}</div>
+{:else if !view || !draft}
+  <p class="muted">Loading…</p>
+{:else}
+  <div class="toolbar">
+    <a href={listHash(env)} class="back">← Features</a>
+    <h1><span class="service">{service}</span><span class="sep">/</span>{name}</h1>
+    <span class="tag">{view.description.variation.type}</span>
+    <span class="env-chip" class:production={env.startsWith('prod')}>{env}</span>
+    <div class="spacer"></div>
+    {#if notice}<span class="notice">{notice}</span>{/if}
+    {#if dirty}<span class="muted small">unsaved changes</span>{/if}
+    <label class="switch" title="An off flag serves its off variation, whatever the rules">
+      <input type="checkbox" bind:checked={draft.on} />
+      <span class="slider"></span>
+      <span>{draft.on ? 'On' : 'Off'}</span>
+    </label>
+    <button disabled={!dirty} onclick={discard}>Discard</button>
+    <button class="primary" disabled={saving || !(dirty || !view.flag)} onclick={save}>
+      {view.flag ? 'Save' : 'Create flag'}
+    </button>
+  </div>
+
+  {#if pending}
+    <div class="alert warn">
+      Someone changed this flag on the server.
+      <button onclick={() => { draft = null; apply(pending) }}>Load their version</button>
+      (drops your changes)
+    </div>
+  {/if}
+  {#if saveErrors.length}
+    <div class="alert error">
+      <b>Not saved</b>
+      <ul>{#each saveErrors as e}<li>{e}</li>{/each}</ul>
+    </div>
+  {/if}
+  {#if view.problems.length}
+    <div class="alert warn">
+      <b>The saved flag does not fit the feature as the code now publishes it.</b> Apps keep serving the last
+      valid version (or the default). Fix and save it:
+      <ul>{#each view.problems as p}<li>{p}</li>{/each}</ul>
+    </div>
+  {/if}
+  {#if view.removedAt}
+    <div class="alert warn">
+      <b>Not in the code any more.</b> {service} last published this feature {ago(view.publishedAt)}; since
+      {new Date(view.removedAt).toLocaleString()} it publishes its features without it. Delete it (below) if it is gone
+      for good.
+    </div>
+  {/if}
+  {#if !view.flag}
+    <div class="alert info">
+      This feature has no flag in {env}: its apps serve its default, <code>{formatValue(view.description.variation.default)}</code>.
+      Set it up and create the flag.
+    </div>
+  {/if}
+
+  <div class="modes">
+    <div class="segmented">
+      {#each MODES as m}
+        <button class:active={mode === m.id} onclick={() => switchMode(m.id)}>{m.label}</button>
+      {/each}
+    </div>
+    <span class="muted small">{MODES.find((m) => m.id === mode).hint}</span>
+  </div>
+
+  {#if downgrade}
+    <div class="alert warn">
+      <b>{MODES.find((m) => m.id === downgrade.mode).label} cannot show everything this flag does.</b> Switching
+      resets:
+      <ul>{#each downgrade.dropped as d}<li>{d}</li>{/each}</ul>
+      <div class="row">
+        <button class="danger" onclick={() => setMode(downgrade.mode, downgrade.config)}>Switch and reset these</button>
+        <button onclick={() => (downgrade = null)}>Cancel</button>
+      </div>
+      <span class="muted small">Nothing is saved until you save; Discard brings the flag back.</span>
+    </div>
+  {/if}
+
+  {#key generation}
+    <section class="card">
+      <h2>Variations</h2>
+      {#if view.description.variation.type === 'boolean'}
+        <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>.</p>
+      {:else}
+        <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>.</p>
+      {/if}
+      <VariationsEditor bind:config={draft} type={view.description.variation.type} />
+    </section>
+
+    {#if mode !== 'advanced'}
+      <section class="card" class:dimmed={!draft.on}>
+        <h2>{mode === 'ab' ? 'A/B test' : 'Who gets it'}</h2>
+        <SimpleEditor bind:config={draft} {mode} {type} {env} {service} feature={name} {fields} {segments}
+          nextKey={() => nextKey++} />
+      </section>
+    {:else}
+    <section class="card" class:dimmed={!draft.on}>
+      <h2>Individual targets</h2>
+      <p class="muted">Contexts listed here get their variation, whatever the rules.</p>
+      {#key draft.variations.length}
+        <TargetsEditor bind:config={draft} {fields} />
+      {/key}
+    </section>
+
+    <section class="card" class:dimmed={!draft.on}>
+      <h2>Rules</h2>
+      <p class="muted">Checked in order: the first rule that matches decides what is served.</p>
+      {#each draft.rules as rule, i (rule._key)}
+        <RuleEditor
+          bind:rule={draft.rules[i]}
+          index={i}
+          count={draft.rules.length}
+          {env}
+          {service}
+          feature={name}
+          {fields}
+          variations={draft.variations}
+          {segments}
+          onmove={(by) => move(i, by)}
+          onremove={() => draft.rules.splice(i, 1)}
+        />
+      {/each}
+      <button onclick={addRule}>+ Add rule</button>
+    </section>
+
+    <section class="card" class:dimmed={!draft.on}>
+      <h2>Default rule</h2>
+      <p class="muted">Served when the flag is on and no rule matches.</p>
+      <div class="serve-line">
+        <span class="label">Serve</span>
+        <ServeEditor bind:serve={draft.fallthrough} variations={draft.variations} {fields} />
+      </div>
+    </section>
+
+    <section class="card" class:dimmed={draft.on}>
+      <h2>When off</h2>
+      <div class="serve-line">
+        <span class="label">Serve</span>
+        <select bind:value={draft.offVariation}>
+          {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i)}</option>{/each}
+        </select>
+      </div>
+    </section>
+    {/if}
+  {/key}
+
+  <section class="card">
+    <h2>Try it</h2>
+    <p class="muted">Type a context to see what this flag, as edited here (saved or not), serves for it, and why.</p>
+    <PreviewPanel {env} {service} {name} {fields} config={draft} />
+  </section>
+
+  <section class="card">
+    <h2>Context</h2>
+    <p class="muted">
+      The attributes rules can use, as the code publishes them. A name is unique per kind; use <code>kind.name</code>
+      when several kinds have it.
+    </p>
+    <table class="fields">
+      <thead><tr><th>Kind</th><th>Attribute</th><th>Type</th></tr></thead>
+      <tbody>
+        {#each kinds as kind}
+          {#each fields.filter((f) => f.kind === kind) as f}
+            <tr>
+              <td class="muted">{f.kind}</td>
+              <td class="mono">
+                {f.name}{#if f.key}<span class="badge key" title="The key attribute: targets and rollouts use it by default">key</span>{/if}
+              </td>
+              <td><span class="tag">{f.type}</span></td>
+            </tr>
+          {/each}
+        {/each}
+      </tbody>
+    </table>
+    <p class="muted small">Published {new Date(view.publishedAt).toLocaleString()}{view.flag ? ` · flag version ${view.flag.version}, saved ${new Date(view.flag.updatedAt).toLocaleString()}` : ''}</p>
+  </section>
+
+  <section class="card danger">
+    <h2>Danger zone</h2>
+    <div class="row">
+      <button class="danger" disabled={!view.flag} onclick={deleteFlag}>Delete flag</button>
+      <button class="danger" onclick={deleteFeature}>Delete feature</button>
+    </div>
+  </section>
+{/if}

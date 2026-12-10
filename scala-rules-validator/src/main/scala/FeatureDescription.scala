@@ -3,7 +3,7 @@ package org.bvakulenko.abff.rules
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** A field as a rule author (UI, server) sees it: referenced in rules as `kind.name`, or as `name` when unambiguous.
-  * `type` is one of the FieldType names: int, double, string, list[...].
+  * `type` is one of the FieldType names: int, double, string, date, list[...].
   * `key` marks the key attribute of its kind: a stable id of the entity (at most one per kind), which a UI
   * highlights and percentage rollouts bucket by. */
 final case class FieldDescriptor(kind: String, name: String, `type`: String, key: Boolean = false):
@@ -45,6 +45,12 @@ object FieldType:
   val IntType = "int"
   val DoubleType = "double"
   val StringType = "string"
+  /** java.time.LocalDate; its literals are strings as "2025-01-31". */
+  val DateType = "date"
+
+  def isList(fieldType: String): Boolean = fieldType.startsWith("list[") && fieldType.endsWith("]")
+
+  def elementOf(listType: String): String = listType.stripPrefix("list[").stripSuffix("]")
 
   def listOf(element: String): String = s"list[$element]"
 
@@ -58,6 +64,11 @@ object FieldType:
       case (DoubleType, _)                                 => Left("Expected Double")
       case (StringType, string: Literal.StringValue)       => Right(string)
       case (StringType, _)                                 => Left("Expected String")
+      case (DateType, Literal.StringValue(text))           =>
+        scala.util.Try(java.time.LocalDate.parse(text)).toOption.map(Literal.DateValue(_))
+          .toRight(s"Expected a date as \"2025-01-31\", got \"$text\"")
+      case (DateType, date: Literal.DateValue)             => Right(date)
+      case (DateType, _)                                   => Left("Expected a date as \"2025-01-31\"")
       case (list, _) if list.startsWith("list[")           =>
-        Left("a list cannot be compared with a value: lists support no operators")
+        Left("a list cannot be compared with a value: use contains")
       case (other, _)                                      => Left(s"Unknown field type '$other'")

@@ -13,23 +13,28 @@ object Main extends ZIOAppDefault:
 
   type Features = FeatureService[ShopFeatures, RequestInfo]
 
-  /** Flags as a server sends them (JSON): variations, rules -> variation, fallthrough and off variation.
-    * Bare field names work when unambiguous; `region` and `platform` come from the ambient context. */
+  /** Flags as configured in the UI, stored by a server and sent to the SDK (JSON): variations, rules -> what they
+    * serve, the fallthrough and the off variation. A rule or the fallthrough serves a variation or a percentage
+    * rollout. Bare field names work when unambiguous; `region` and `platform` come from the ambient context.
+    * CatalogLayout runs an experiment: web customers outside the EU are split 50/50 between "list" and "grid",
+    * bucketed by their key attribute (customer.id), so each customer always sees the same layout. */
   private val flagsJson =
     """[
       |  { "feature": "NewCheckout", "on": true, "variations": [false, true],
       |    "rules": [ { "rule": "age >= 18 and country = \"DE\"", "variation": 1 },
       |               { "rule": "platform = \"ios\"", "variation": 1 } ],
-      |    "fallthrough": 0, "offVariation": 0 },
+      |    "fallthrough": { "variation": 0 }, "offVariation": 0 },
       |  { "feature": "CatalogLayout", "on": true, "variations": ["list", "grid", "cards"],
       |    "rules": [ { "rule": "platform = \"ios\"", "variation": 2 },
       |               { "rule": "region = \"eu\"", "variation": 1 } ],
-      |    "fallthrough": 0, "offVariation": 0 },
+      |    "fallthrough": { "rollout": { "experiment": true,
+      |      "weights": [ { "variation": 0, "weight": 50000 }, { "variation": 1, "weight": 50000 } ] } },
+      |    "offVariation": 0 },
       |  { "feature": "Shipping", "on": true,
       |    "variations": [ { "name": "standard", "price": 4.99 }, { "name": "free", "price": 0 } ],
       |    "rules": [ { "rule": "total > 100", "variation": 1 },
       |               { "rule": "customer.country = \"DE\" and items >= 3 and region = \"eu\"", "variation": 1 } ],
-      |    "fallthrough": 0, "offVariation": 0 }
+      |    "fallthrough": { "variation": 0 }, "offVariation": 0 }
       |]""".stripMargin
 
   private val flags: List[FlagConfig] =
@@ -61,8 +66,11 @@ object Main extends ZIOAppDefault:
           case "grid"  => products.grouped(2).map(_.mkString(" | ")).mkString(" / ")
           case "cards" => products.map(p => s"[$p]").mkString(" ")
           case _       => products.mkString(", ")
-        // The reason tells why this variation was served, e.g. for analytics of an experiment
-        s"${layout.value} (${layout.reason}): $page"
+        // The reason tells why this variation was served: an experiment's analytics count only inExperiment ones
+        val experiment = layout.reason match
+          case EvaluationReason.RuleMatch(_, true) | EvaluationReason.Fallthrough(true) => " [in experiment]"
+          case _                                                                        => ""
+        s"${layout.value} (${layout.reason})$experiment: $page"
       }
     }
 
@@ -91,7 +99,9 @@ object Main extends ZIOAppDefault:
              List(
                (Customer("anna", "DE", 30), Order(42.0, 3), RequestInfo("eu", "web")),
                (Customer("bob", "US", 17), Order(150.0, 1), RequestInfo("us", "web")),
-               (Customer("carl", "US", 40), Order(20.0, 1), RequestInfo("us", "ios"))
+               (Customer("carl", "US", 40), Order(20.0, 1), RequestInfo("us", "ios")),
+               (Customer("dora", "US", 25), Order(60.0, 2), RequestInfo("us", "web")),
+               (Customer("emil", "CA", 35), Order(80.0, 2), RequestInfo("us", "web"))
              )
            ) { (customer, order, request) =>
              // The ambient context comes from the environment, per request

@@ -6,7 +6,7 @@ import scala.annotation.implicitNotFound
 trait Attribute[T, R]:
   def function: T => R
   def attributeType: AttributeType[R]
-  /** Whether it is the key of its kind (see KeyAttribute). */
+  /** Whether it is the key of its kind (see Key). */
   def isKey: Boolean = false
 
 object Attribute:
@@ -16,7 +16,7 @@ object Attribute:
       def attributeType: AttributeType[R] = t
 
 /** The key attribute of a kind: a stable, unique id of what the context stands for (a customer id, an account id),
-  * as LaunchDarkly's context key. It is an attribute like the others (`"id" -> KeyAttribute(_.id)` is `account.id`
+  * as LaunchDarkly's context key. It is an attribute like the others (`"id" -> Key(_.id)` is `account.id`
   * in rules, e.g. for individual targeting: `account.id in ["a-1", "a-2"]`), marked as the key in the descriptions
   * for the server and UI, and it is what percentage rollouts bucket by. A kind has at most one; a cart or a request
   * may have none. */
@@ -50,7 +50,7 @@ final class ContextKind[T, KIND <: String] private (
   val kind: String,
   val fields: Map[String, Attribute[T, ?]]
 ):
-  /** The name of the key attribute (see KeyAttribute), if the kind has one. */
+  /** The name of the key attribute (see Key), if the kind has one. */
   val keyName: Option[String] = fields.collectFirst { case (name, attribute) if attribute.isKey => name }
 
 object ContextKind {

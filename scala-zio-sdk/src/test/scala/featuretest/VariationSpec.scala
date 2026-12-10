@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, VariationDescription}
+import org.bvakulenko.zio.abff.{ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, WeightedVariation}
 import zio.json.ast.Json
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
@@ -246,7 +246,7 @@ object VariationSpec extends ZIOSpecDefault:
         )
       },
       test("a list field cannot be compared with a literal") {
-        val message = "Field device.apps (list[string]): a list cannot be compared with a value: lists support no operators"
+        val message = "Field device.apps (list[string]): a list cannot be compared with a value: use contains"
         assertTrue(
           rejected(Mobile, """apps = "wallet"""") == message,
           rejected(Mobile, """apps > "a"""") == message,
@@ -337,13 +337,13 @@ object VariationSpec extends ZIOSpecDefault:
         yield assertTrue(
           french == EvaluationDetail("cards", Some(2), EvaluationReason.RuleMatch(0)),
           adult == EvaluationDetail("grid", Some(1), EvaluationReason.RuleMatch(1)),
-          teen == EvaluationDetail("list", Some(0), EvaluationReason.Fallthrough)
+          teen == EvaluationDetail("list", Some(0), EvaluationReason.Fallthrough())
         )
       },
       test("an off flag serves its off variation, whatever the rules") {
         val offers = offerService(
           flag("Layout", List(Json.Str("list"), Json.Str("grid")), FlagRule("age >= 18", 1))
-            .copy(on = false, offVariation = 1, fallthrough = 0)
+            .copy(on = false, offVariation = 1, fallthrough = Serve.variation(0))
         )
         offers(OfferFeatures.Layout).variationDetail(teen).map { detail =>
           assertTrue(detail == EvaluationDetail("grid", Some(1), EvaluationReason.Off))
@@ -363,7 +363,7 @@ object VariationSpec extends ZIOSpecDefault:
         val schemas = FeatureSchemas[OfferFeatures, RequestContext]
         assertTrue(
           schemas.compileFlag(flag("Layout", List(Json.Str("list"), Json.Bool(true)), FlagRule("age > 1", 3))) ==
-            Left(List("Variation 1 (string): Expected String", "Rule 0: no variation 3 (there are 2)")),
+            Left(List("Variation 1 (string): Expected String", "Rule 1: no variation 3 (there are 2)")),
           schemas.compileFlag(flag("Promo", List(Json.Obj("title" -> Json.Str("x"))))) ==
             Left(List("Variation 0 (json): .discount(missing)")),
           schemas.compileFlag(flag("Nope", List(Json.Str("x")))) == Left(List("Unknown feature 'Nope'"))
@@ -373,11 +373,58 @@ object VariationSpec extends ZIOSpecDefault:
         val promo = FeatureSchemas[OfferFeatures, RequestContext].descriptions.find(_.feature == "Promo")
         assertTrue(promo.map(_.variation) == Some(VariationDescription("json", promoJson("none", 0))))
       }
+    ),
+    suite("percentage rollouts")(
+      test("split contexts by weight, by the key attribute by default, the same way every time") {
+        val offers = offerService(layoutRollout(split(30000, 70000)))
+        val accounts = (1 to 10000).map(i => Account(s"user-$i", "DE", 30))
+        for
+          first  <- ZIO.foreach(accounts)(offers(OfferFeatures.Layout).variation(_))
+          second <- ZIO.foreach(accounts)(offers(OfferFeatures.Layout).variation(_))
+          // Only account.id counts: other attributes do not move a context
+          moved <- ZIO.foreach(accounts)(a => offers(OfferFeatures.Layout).variation(a.copy(age = 60)))
+        yield
+          val grid = first.count(_ == "grid")
+          assertTrue(first == second, first == moved, grid > 6700, grid < 7300)
+      },
+      test("raising a weight only moves contexts into its variation; a seed reshuffles them") {
+        val accounts = (1 to 2000).map(i => Account(s"user-$i", "DE", 30))
+        def served(rollout: Rollout) =
+          val offers = offerService(layoutRollout(rollout))
+          ZIO.foreach(accounts)(offers(OfferFeatures.Layout).variation(_))
+        for
+          at20   <- served(split(80000, 20000))
+          at50   <- served(split(50000, 50000))
+          seeded <- served(split(80000, 20000).copy(seed = Some(42)))
+        yield assertTrue(
+          at20.zip(at50).forall((before, after) => before == "list" || after == "grid"),
+          at20 != seeded
+        )
+      },
+      test("a rule may serve a rollout; an experiment is reported in the reason") {
+        val offers = offerService(
+          layoutRollout(split(100000, 0), FlagRule("age >= 18", split(0, 100000).copy(experiment = true)))
+        )
+        for
+          adult <- offers(OfferFeatures.Layout).variationDetail(adult)
+          teen  <- offers(OfferFeatures.Layout).variationDetail(teen)
+        yield assertTrue(
+          adult == EvaluationDetail("grid", Some(1), EvaluationReason.RuleMatch(0, inExperiment = true)),
+          teen == EvaluationDetail("list", Some(0), EvaluationReason.Fallthrough(inExperiment = false))
+        )
+      }
     )
   ).provideLayer(requestContext)
 
   private def flag(feature: String, variations: List[Json], rules: FlagRule*): FlagConfig =
-    FlagConfig(feature, on = true, variations, rules.toList, fallthrough = 0, offVariation = 0)
+    FlagConfig(feature, on = true, variations, rules.toList, fallthrough = Serve.variation(0), offVariation = 0)
+
+  private def split(list: Int, grid: Int): Rollout =
+    Rollout(List(WeightedVariation(0, list), WeightedVariation(1, grid)))
+
+  /** A Layout flag (list, grid) whose fallthrough is the rollout. */
+  private def layoutRollout(rollout: Rollout, rules: FlagRule*): FlagConfig =
+    flag("Layout", List(Json.Str("list"), Json.Str("grid")), rules*).copy(fallthrough = Serve.rollout(rollout))
 
   private def promoJson(title: String, discount: Int): Json =
     Json.Obj("title" -> Json.Str(title), "discount" -> Json.Num(discount))

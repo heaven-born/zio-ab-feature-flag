@@ -211,7 +211,7 @@ object VariationCompileSpec extends ZIOSpecDefault:
     ),
     suite("key attribute")(
       test("is a String or an Int") {
-        assertZIO(typeCheck("""KeyAttribute[Cart, Double](_.total)"""))(
+        assertZIO(typeCheck("""Key[Cart, Double](_.total)"""))(
           isLeft(containsString("A key attribute is a String or an Int, not Double"))
         )
       }

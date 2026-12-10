@@ -13,6 +13,8 @@ object ContextGenerator:
 
   private val ObjectArrayDescriptor = "[Ljava/lang/Object;"
 
+  private val ContextValuesName = classOf[ContextValues].getName.replace('.', '/')
+
   private class DynamicClassLoader(parent: ClassLoader)
     extends ClassLoader(parent):
 
@@ -107,7 +109,7 @@ object ContextGenerator:
       className,
       null,
       "java/lang/Object",
-      Array(interfaceName)
+      Array(interfaceName, ContextValuesName)
     )
 
     // private final Object[] values
@@ -151,6 +153,17 @@ object ContextGenerator:
     constructor.visitInsn(RETURN)
     constructor.visitMaxs(0, 0)
     constructor.visitEnd()
+
+    // ContextValues.valueAt(int): values[index], boxed
+    val valueAt = cw.visitMethod(ACC_PUBLIC, "valueAt", "(I)Ljava/lang/Object;", null, null)
+    valueAt.visitCode()
+    valueAt.visitVarInsn(ALOAD, 0)
+    valueAt.visitFieldInsn(GETFIELD, className, "values", ObjectArrayDescriptor)
+    valueAt.visitVarInsn(ILOAD, 1)
+    valueAt.visitInsn(AALOAD)
+    valueAt.visitInsn(ARETURN)
+    valueAt.visitMaxs(0, 0)
+    valueAt.visitEnd()
 
     // Generate getters
     fields.foreach { field =>

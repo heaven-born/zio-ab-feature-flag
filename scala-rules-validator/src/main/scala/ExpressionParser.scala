@@ -1,6 +1,8 @@
 package org.bvakulenko.abff.rules
 
-/** Parses the text of a rule, e.g. `(age > 18 and name = "John") or country in ["DE", "AT"]`. */
+/** Parses the text of a rule, e.g. `(age > 18 and name = "John") or country in ["DE", "AT"]`. Also:
+  * `tags contains "vip"`, `email endsWith "@acme.com"` (startsWith, endsWith, matches), `version(app) >= "2.1"`,
+  * `segment "beta"`. */
 object ExpressionParser:
 
   //import RawExpr.*
@@ -178,6 +180,25 @@ object ExpressionParser:
       if !field.headOption.exists(c => c.isLetter || c == '_') then
         return Left(s"Expected field name, got '$field'")
 
+      // segment "beta"
+      if field.equalsIgnoreCase("segment") && current.startsWith("\"") then
+        return parseString().map(RawExpr.InSegment(_))
+
+      // version(appVersion) >= "2.1"
+      if field.equalsIgnoreCase("version") && current == "(" then
+        return for
+          _       <- expect("(")
+          name    =  consume()
+          _       <- expect(")")
+          op      <- parseCompareOp()
+          version <- parseString()
+        yield RawExpr.VersionCompare(name, op, version)
+
+      if accept("contains") then return parseValue().map(RawExpr.Contains(field, _))
+      if accept("startsWith") then return parseString().map(RawExpr.StringMatch(field, StringOp.StartsWith, _))
+      if accept("endsWith") then return parseString().map(RawExpr.StringMatch(field, StringOp.EndsWith, _))
+      if accept("matches") then return parseString().map(RawExpr.StringMatch(field, StringOp.Matches, _))
+
       if accept("in") then
         for
           _      <- expect("[")
@@ -186,25 +207,32 @@ object ExpressionParser:
         yield RawExpr.In(field, values)
 
       else
-        val op = current match
-          case "="  => Some(Eq)
-          case "!=" => Some(NotEq)
-          case ">"  => Some(Gt)
-          case ">=" => Some(Gte)
-          case "<"  => Some(Lt)
-          case "<=" => Some(Lte)
-          case _    => None
+        for
+          operator <- parseCompareOp()
+          value    <- parseValue()
+        yield RawExpr.Compare(field, operator, value)
 
-        op match
-          case None =>
-            Left(s"Expected comparison operator, got '$current'")
+    private def parseCompareOp(): Either[String, CompareOp] =
+      val op = current match
+        case "="  => Some(Eq)
+        case "!=" => Some(NotEq)
+        case ">"  => Some(Gt)
+        case ">=" => Some(Gte)
+        case "<"  => Some(Lt)
+        case "<=" => Some(Lte)
+        case _    => None
+      op match
+        case Some(operator) =>
+          consume()
+          Right(operator)
+        case None =>
+          Left(s"Expected an operator (= != > >= < <= in contains startsWith endsWith matches), got '$current'")
 
-          case Some(operator) =>
-            consume()
-
-            parseValue().map { value =>
-              RawExpr.Compare(field, operator, value)
-            }
+    private def parseString(): Either[String, String] =
+      parseValue().flatMap {
+        case StringValue(value) => Right(value)
+        case other              => Left(s"Expected a string in double quotes, got $other")
+      }
 
     private def parseValues(): Either[String, List[Literal]] =
       if accept("]") then

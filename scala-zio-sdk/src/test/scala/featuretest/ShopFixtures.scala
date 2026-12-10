@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule}
+import org.bvakulenko.zio.abff.{Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, Serve}
 import org.bvakulenko.zio.abff.flag.FlagStoreLive
 import org.bvakulenko.zio.abff.predicate.CompiledPredicate
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
@@ -62,7 +62,7 @@ object ShopFixtures:
         on = true,
         variations = List(Json.Bool(false), Json.Bool(true)),
         rules = texts.toList.map(FlagRule(_, 1)),
-        fallthrough = 0,
+        fallthrough = Serve.variation(0),
         offVariation = 0
       )
     }

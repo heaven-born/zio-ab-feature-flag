@@ -24,6 +24,9 @@ class ExprCompiler(schema: ContextSchema):
   private val predicateTypeName =
     Type.getInternalName(classOf[CompiledPredicate])
 
+  private val valueTestTypeName =
+    Type.getInternalName(classOf[predicate.ValueTest])
+
   def compile(expr: Expr): CompiledPredicate =
 
     val id = ExprCompiler.counter.incrementAndGet()
@@ -199,6 +202,27 @@ class ExprCompiler(schema: ContextSchema):
           constants,
           className
         )
+
+      case Expr.Test(field, test) =>
+        // constants[2i]: the ValueTest; constants[2i + 1] unused
+        val index = addConstants(constants, test, null)
+        val contextField = resolveField(field)
+        mv.visitVarInsn(ALOAD, 0)
+        mv.visitFieldInsn(GETFIELD, className, "constants", "[Ljava/lang/Object;")
+        AsmUtils.pushInt(mv, index * 2)
+        mv.visitInsn(AALOAD)
+        mv.visitTypeInsn(CHECKCAST, valueTestTypeName)
+        mv.visitVarInsn(ALOAD, 1)
+        mv.visitTypeInsn(CHECKCAST, interfaceType)
+        mv.visitMethodInsn(
+          INVOKEINTERFACE,
+          interfaceType,
+          contextField.getterName,
+          s"()${contextField.attributeType.asmType.getDescriptor}",
+          true
+        )
+        box(mv, contextField.attributeType.asmType)
+        mv.visitMethodInsn(INVOKEINTERFACE, valueTestTypeName, "test", "(Ljava/lang/Object;)Z", true)
 
   private def emitComparison(
                               mv: MethodVisitor,

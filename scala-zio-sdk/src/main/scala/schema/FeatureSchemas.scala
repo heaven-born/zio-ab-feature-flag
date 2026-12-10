@@ -2,7 +2,7 @@ package org.bvakulenko.zio.abff
 package schema
 
 import codegen.{ContextSchema, ExprCompiler}
-import flag.CompiledFlag
+import flag.{CompiledFlag, CompiledServe, CompiledTargets}
 import predicate.{CompiledPredicate, ExprBuilder}
 
 import zio.{Tag, ULayer, ZLayer}
@@ -54,30 +54,51 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
   def descriptionsJson: String = descriptions.toJsonPretty
 
   /** Parses, type-checks and compiles a rule of the feature case with this index. */
-  def compile(index: Int, rule: String): Either[String, CompiledPredicate] =
+  def compile(index: Int, rule: String, segments: List[Segment] = Nil): Either[String, CompiledPredicate] =
     for
       raw       <- ExpressionParser.parse(rule)
-      typed     <- ExprBuilder.build(raw, schema(index))
+      typed     <- ExprBuilder.build(raw, schema(index), segments)
       predicate <- Try(ExprCompiler(schema(index)).compile(typed)).toEither.left.map(_.getMessage)
     yield predicate
 
   /** Checks a flag (as a server sends it) against its feature, decodes its variations and compiles its rules.
     * Returns the index of the feature case and the compiled flag, or every problem found. */
-  def compileFlag(config: FlagConfig): Either[List[String], (Int, CompiledFlag)] =
+  def compileFlag(config: FlagConfig, segments: List[Segment] = Nil): Either[List[String], (Int, CompiledFlag)] =
     for
       index   <- indexOf(config.feature).toRight(List(s"Unknown feature '${config.feature}'"))
-      checked <- FlagChecker.check(config, descriptions(index))
+      checked <- FlagChecker.check(config, descriptions(index), segments)
       variationType = cases(index).variationType
       decoded = checked.variations.zipWithIndex.map { (json, i) =>
                   variationType.decode(json).left.map(e => s"Variation $i (${variationType.name}): $e")
                 }
       variations <- collect(decoded)
-      rules <- collect(checked.rules.zipWithIndex.map { case ((rule, variation), i) =>
+      rules <- collect(checked.rules.zipWithIndex.map { case ((rule, served), i) =>
                  Try(ExprCompiler(schema(index)).compile(ExprBuilder.toExpr(rule, schema(index)))).toEither
-                   .left.map(e => s"Rule $i: ${e.getMessage}")
-                   .map(_ -> variation)
+                   .left.map(e => s"Rule ${i + 1}: ${e.getMessage}")
+                   .map(_ -> serve(index, served))
                })
-    yield index -> CompiledFlag(checked.on, variations.toVector, rules.toVector, checked.fallthrough, checked.offVariation)
+    yield index -> CompiledFlag(
+      checked.on,
+      variations.toVector,
+      rules.toVector,
+      serve(index, checked.fallthrough),
+      checked.offVariation,
+      checked.targets.groupBy(_.field).toVector.map { (field, targets) =>
+        CompiledTargets(schema(index).field(field.qualifiedName).index, targets.flatMap(t => t.values.map(_ -> t.variation)).toMap)
+      }
+    )
+
+  private def serve(index: Int, checked: CheckedServe): CompiledServe =
+    checked match
+      case CheckedServe.Fixed(variation) => CompiledServe.Fixed(variation)
+      case CheckedServe.Percentage(bucketBy, weights, seed, experiment) =>
+        CompiledServe.Rollout(
+          fieldIndex = schema(index).field(bucketBy.qualifiedName).index,
+          prefix = Bucketing.prefix(features(index)._1, seed),
+          variations = weights.map(_.variation).toArray,
+          cumulativeWeights = weights.map(_.weight).scanLeft(0)(_ + _).tail.toArray,
+          experiment = experiment
+        )
 
   private def collect[A](results: List[Either[String, A]]): Either[List[String], List[A]] =
     val errors = results.collect { case Left(e) => e }

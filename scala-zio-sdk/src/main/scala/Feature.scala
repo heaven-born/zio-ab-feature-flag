@@ -47,10 +47,13 @@ final case class EvaluationDetail[V](value: V, variationIndex: Option[Int], reas
 enum EvaluationReason:
   /** The flag is off: its off variation. */
   case Off
-  /** The rule at this index (of the flag's rules) matched first. */
-  case RuleMatch(ruleIndex: Int)
-  /** No rule matched: the fallthrough variation. */
-  case Fallthrough
+  /** The context is listed in the flag's individual targets. */
+  case TargetMatch
+  /** The rule at this index (of the flag's rules) matched first. `inExperiment`: the rule serves a rollout marked
+    * as an experiment, so this evaluation belongs to the experiment's analytics. */
+  case RuleMatch(ruleIndex: Int, inExperiment: Boolean = false)
+  /** No rule matched: what the fallthrough serves. `inExperiment` as in RuleMatch. */
+  case Fallthrough(inExperiment: Boolean = false)
   /** The flag could not be evaluated: the default of the feature. */
   case Error(kind: ErrorKind)
 

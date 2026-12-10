@@ -1,0 +1,80 @@
+package org.bvakulenko.zio.abff
+package example
+
+import ShopFeatures.*
+import remote.{FlagCache, RemoteConfig, RemoteFlags}
+import schema.FeatureSchemas
+
+import zio.{Console, Duration, Ref, Schedule, ZIO, ZIOAppDefault, ZLayer}
+
+import java.time.{LocalDate, LocalTime}
+import java.time.temporal.ChronoUnit
+
+/** The shop with flags from the flag server: change a flag in the UI and see the output change, live.
+  *
+  * Start Postgres (docker compose up -d), the server (sbt backend/run) and the UI (cd frontend && npm run dev);
+  * then: sbt "zioSdkExample/runMain org.bvakulenko.zio.abff.example.LiveMain"
+  * The environment comes from FLAGS_ENV (development by default): run one with FLAGS_ENV=production as well, and
+  * the two follow the flags of their own environment.
+  *
+  * At startup the SDK publishes the shop's features to the server, so the UI lists them; then it streams the flags.
+  * Stop the server and the app goes on with the last flags, reconnecting until the server is back. */
+object LiveMain extends ZIOAppDefault:
+
+  type Features = FeatureService[ShopFeatures, RequestInfo]
+
+  /** The environment this instance runs in: FLAGS_ENV, development by default. */
+  private val environment = sys.env.getOrElse("FLAGS_ENV", "development")
+
+  private val visitors = List(
+    (Customer("anna", "DE", 30, List("vip"), LocalDate.of(2023, 5, 1)), Order(42.0, 3), RequestInfo("eu", "web", "2.4.0")),
+    (Customer("bob", "US", 17, Nil, LocalDate.of(2025, 9, 1)), Order(150.0, 1), RequestInfo("us", "web", "2.4.0")),
+    (Customer("carl", "US", 40, List("staff"), LocalDate.of(2022, 1, 10)), Order(20.0, 1), RequestInfo("us", "ios", "1.9.3")),
+    (Customer("dora", "US", 25, Nil, LocalDate.of(2024, 11, 20)), Order(60.0, 2), RequestInfo("us", "web", "2.5.0-beta.1")),
+    (Customer("emil", "CA", 35, List("vip"), LocalDate.of(2025, 2, 3)), Order(80.0, 2), RequestInfo("us", "web", "2.4.0"))
+  )
+
+  /** What each visitor gets: the checkout, the catalog layout (with why) and the shipping offer. */
+  private def visit(customer: Customer, order: Order): ZIO[Features & RequestInfo, Nothing, String] =
+    ZIO.serviceWithZIO[Features] { features =>
+      for
+        checkout <- features(NewCheckout).variation(customer)
+        layout   <- features(CatalogLayout).variationDetail(customer)
+        shipping <- features(Shipping).variation(customer, order)
+      yield f"${customer.id}%-5s checkout=${if checkout then "new" else "classic"}%-7s " +
+        f"layout=${layout.value}%-6s ${layout.reason.toString}%-22s shipping=${shipping.name} ${shipping.price}%.2f"
+    }
+
+  private val snapshot: ZIO[Features, Nothing, List[String]] =
+    ZIO.foreach(visitors) { (customer, order, request) =>
+      visit(customer, order).provideSome[Features](ZLayer.succeed(request))
+    }
+
+  /** Evaluates every second; prints when anything changed. */
+  private val program: ZIO[Features, Nothing, Unit] =
+    Ref.make(List.empty[String]).flatMap { last =>
+      val tick =
+        for
+          lines    <- snapshot
+          previous <- last.getAndSet(lines)
+          _ <- ZIO.when(lines != previous)(
+                 Console.printLine(s"\n--- $environment ${LocalTime.now.truncatedTo(ChronoUnit.SECONDS)} ---\n${lines.mkString("\n")}").orDie
+               )
+        yield ()
+      tick.repeat(Schedule.spaced(Duration.fromSeconds(1))).unit
+    }
+
+  def run =
+    program.provide(
+      FeatureSchemas.layer[ShopFeatures, RequestInfo],
+      RemoteFlags.layer[ShopFeatures, RequestInfo](
+        RemoteConfig(
+          baseUrl = sys.env.getOrElse("FLAGS_URL", "http://localhost:8080"),
+          environment = environment,
+          service = "shop"
+        )
+      ),
+      FeatureServiceLive.layer[ShopFeatures, RequestInfo],
+      // Where the last flags are kept for a start while the server is down: none here; a file or Redis in production
+      FlagCache.none
+    )

@@ -1,0 +1,21 @@
+# Postgres for the feature-flag backend: docker compose up -d
+services:
+  postgres:
+    image: postgres:17
+    container_name: abff-postgres
+    environment:
+      POSTGRES_DB: abff
+      POSTGRES_USER: abff
+      POSTGRES_PASSWORD: abff
+    ports:
+      - "5433:5432"
+    volumes:
+      - abff-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abff -d abff"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  abff-pgdata:

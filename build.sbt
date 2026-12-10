@@ -2,7 +2,7 @@ ThisBuild / scalaVersion := "3.10.1"
 ThisBuild / organization := "org.bvakulenko"
 
 val zioVersion = "2.1.27"
-val zioJsonVersion = "0.10.0"
+val zioJsonVersion = "1.1.0"
 val zioSchemaVersion = "1.9.2"
 
 val zioTest = Seq(
@@ -14,7 +14,7 @@ val zioTest = Seq(
 )
 
 lazy val root = (project in file("."))
-  .aggregate(rulesValidator, zioSdk, zioSdkExample)
+  .aggregate(rulesValidator, zioSdk, zioSdkExample, backend)
   .settings(
     name := "zio-ab-feature-flag",
     publish / skip := true
@@ -50,5 +50,28 @@ lazy val zioSdkExample = (project in file("scala-zio-sdk-example"))
   .settings(
     name := "scala-zio-sdk-example",
     idePackagePrefix := Some("org.bvakulenko.zio.abff.example"),
-    publish / skip := true
+    publish / skip := true,
+    run / fork := true,
+    run / connectInput := true
+  )
+
+/** The flag server for the UI (frontend/) and the SDKs: feature metadata published by SDKs, flags edited in the UI
+  * and checked with scala-rules-validator, stored in Postgres (docker-compose.yml, schema by the Flyway migrations
+  * in backend/src/main/resources/db/migration) and streamed to SDKs (SSE).
+  * Run with: sbt backend/run */
+lazy val backend = (project in file("backend"))
+  .dependsOn(rulesValidator)
+  .settings(
+    name := "abff-backend",
+    idePackagePrefix := Some("org.bvakulenko.abff.backend"),
+    publish / skip := true,
+    run / fork := true,
+    libraryDependencies ++= Seq(
+      "dev.zio" %% "zio" % zioVersion,
+      "dev.zio" %% "zio-http" % "3.12.0",
+      "org.postgresql" % "postgresql" % "42.7.15",
+      "com.zaxxer" % "HikariCP" % "7.1.0",
+      "org.flywaydb" % "flyway-core" % "13.14.0",
+      "org.flywaydb" % "flyway-database-postgresql" % "13.14.0"
+    )
   )

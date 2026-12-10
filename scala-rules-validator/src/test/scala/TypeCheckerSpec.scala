@@ -89,14 +89,14 @@ object TypeCheckerSpec extends ZIOSpecDefault:
       test("any comparison of a list") {
         assertTrue(
           error("""apps = "wallet"""") ==
-            "Field device.apps (list[string]): a list cannot be compared with a value: lists support no operators"
+            "Field device.apps (list[string]): a list cannot be compared with a value: use contains"
         )
       },
       test("a field type the validator does not know") {
-        val future = FieldDescriptor("account", "since", "date")
+        val future = FieldDescriptor("account", "since", "duration")
         assertTrue(
           TypeChecker.check("""since > "2024-01-01"""", List(future)) ==
-            Left("Field account.since (date): Unknown field type 'date'")
+            Left("Field account.since (duration): Unknown field type 'duration'")
         )
       },
       test("a syntax error") {

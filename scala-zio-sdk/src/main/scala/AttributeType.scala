@@ -4,7 +4,7 @@ import org.objectweb.asm.{Opcodes, Type}
 
 /** A type an attribute can have, and how the generated context classes and predicates handle it. */
 trait AttributeType[A]:
-  /** The type's name for rule authors: int, double, string, list[...]. */
+  /** The type's name for rule authors: int, double, string, date, list[...]. */
   def name: String
   /** JVM type of the context getter. */
   def asmType: Type
@@ -27,6 +27,13 @@ object AttributeType:
     def asmType: Type = Type.DOUBLE_TYPE
     def returnOpcode: Int = Opcodes.DRETURN
     def compare(a: Double, b: Double): Int = a.compare(b)
+
+  /** A date: rules compare it with literals written as "2025-01-31". */
+  given AttributeType[java.time.LocalDate] with
+    def name = FieldType.DateType
+    def asmType: Type = Type.getType(classOf[java.time.LocalDate])
+    def returnOpcode: Int = Opcodes.ARETURN
+    def compare(a: java.time.LocalDate, b: java.time.LocalDate): Int = a.compareTo(b)
 
   given AttributeType[String] with
     def name = FieldType.StringType

@@ -6,12 +6,20 @@ import schema.FeatureFamily
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** A customer: the context of kind "customer", keyed by its id (customer.id, the key attribute). */
-final case class Customer(id: String, country: String, age: Int)
+final case class Customer(
+  id: String,
+  country: String,
+  age: Int,
+  tags: List[String] = Nil,
+  since: java.time.LocalDate = java.time.LocalDate.of(2024, 1, 1)
+)
 object Customer:
   given ContextKind[Customer, "customer"] = ContextKind[Customer, "customer"](
     "id"      -> Key(_.id),
     "country" -> Attribute(_.country),
-    "age"     -> Attribute(_.age)
+    "age"     -> Attribute(_.age),
+    "tags"    -> Attribute(_.tags),
+    "since"   -> Attribute(_.since)
   )
 
 /** An order being placed: the context of kind "order". */
@@ -23,11 +31,12 @@ object Order:
   )
 
 /** The ambient context: taken from the ZIO environment, its attributes are seen by the rules of every feature. */
-final case class RequestInfo(region: String, platform: String)
+final case class RequestInfo(region: String, platform: String, appVersion: String = "2.0.0")
 object RequestInfo:
   given ContextKind[RequestInfo, "request"] = ContextKind[RequestInfo, "request"](
-    "region"   -> Attribute(_.region),
-    "platform" -> Attribute(_.platform)
+    "region"     -> Attribute(_.region),
+    "platform"   -> Attribute(_.platform),
+    "appVersion" -> Attribute(_.appVersion)
   )
 
 /** A shipping offer: a variation served as JSON (any type with a JsonCodec). */
