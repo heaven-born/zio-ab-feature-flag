@@ -10,7 +10,8 @@ class ContextBuilder:
   def addField[A](
                    kind: String,
                    name: String,
-                   attributeType: AttributeType[A]
+                   attributeType: AttributeType[A],
+                   key: Boolean = false
                  ): ContextBuilder =
     require(
       !fields.exists(f => f.kind == kind && f.name == name),
@@ -25,7 +26,8 @@ class ContextBuilder:
       // kind and name are identifiers, so `$` keeps the getter name unique and JVM-legal
       getterName = s"get$$$kind$$$name",
       attributeType = attributeType,
-      index = index
+      index = index,
+      key = key
     )
 
     this
@@ -40,9 +42,10 @@ case class ContextField(
                          name: String,
                          getterName: String,
                          attributeType: AttributeType[?],
-                         index: Int
+                         index: Int,
+                         key: Boolean = false
                        ):
   def qualifiedName: String = FieldDescriptor.qualified(kind, name)
 
   def descriptor: FieldDescriptor =
-    FieldDescriptor(kind, name, attributeType.name)
+    FieldDescriptor(kind, name, attributeType.name, key)

@@ -57,5 +57,5 @@ enum EvaluationReason:
 enum ErrorKind:
   /** No flag config for the feature (not created on the server yet, or not loaded). */
   case FlagNotFound
-  /** Evaluation threw, e.g. an attribute getter (a Call) failed. */
+  /** Evaluation threw, e.g. an attribute getter (an Attribute) failed. */
   case Exception(message: String)

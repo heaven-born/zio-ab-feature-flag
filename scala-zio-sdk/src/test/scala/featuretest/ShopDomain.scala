@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Call, ContextKind, Feature}
+import org.bvakulenko.zio.abff.{Attribute, ContextKind, Feature, Key}
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import org.bvakulenko.zio.abff.schema.FeatureFamily
 
@@ -10,9 +10,9 @@ import org.bvakulenko.zio.abff.schema.FeatureFamily
 final case class Account(id: String, country: String, age: Int)
 object Account:
   given ContextKind[Account, "account"] = ContextKind[Account, "account"](
-    "id"      -> Call(_.id),
-    "country" -> Call(_.country),
-    "age"     -> Call(_.age)
+    "id"      -> Key(_.id),
+    "country" -> Attribute(_.country),
+    "age"     -> Attribute(_.age)
   )
 
 /** The same entity as Account, as another part of the code sees it: kind "account" too.
@@ -20,31 +20,31 @@ object Account:
 final case class GuestAccount(id: String, country: String, sessionId: String)
 object GuestAccount:
   given ContextKind[GuestAccount, "account"] = ContextKind[GuestAccount, "account"](
-    "id"        -> Call(_.id),
-    "country"   -> Call(_.country),
-    "sessionId" -> Call(_.sessionId)
+    "id"        -> Key(_.id),
+    "country"   -> Attribute(_.country),
+    "sessionId" -> Attribute(_.sessionId)
   )
 
 /** Another entity that also has a `country`. */
 final case class Merchant(country: String, rating: Double)
 object Merchant:
   given ContextKind[Merchant, "merchant"] = ContextKind[Merchant, "merchant"](
-    "country" -> Call(_.country),
-    "rating"  -> Call(_.rating)
+    "country" -> Attribute(_.country),
+    "rating"  -> Attribute(_.rating)
   )
 
 final case class Cart(total: Double, items: Int)
 object Cart:
   given ContextKind[Cart, "cart"] = ContextKind[Cart, "cart"](
-    "total" -> Call(_.total),
-    "items" -> Call(_.items)
+    "total" -> Attribute(_.total),
+    "items" -> Attribute(_.items)
   )
 
 final case class Device(os: String, apps: List[String])
 object Device:
   given ContextKind[Device, "device"] = ContextKind[Device, "device"](
-    "os"   -> Call(_.os),
-    "apps" -> Call(_.apps)
+    "os"   -> Attribute(_.os),
+    "apps" -> Attribute(_.apps)
   )
 
 /** A context declared on a trait. */
@@ -52,37 +52,45 @@ trait Person:
   def name: String
 object Person:
   given ContextKind[Person, "person"] = ContextKind[Person, "person"](
-    "name" -> Call(_.name)
+    "name" -> Attribute(_.name)
   )
 
 /** A subtype of Person with a ContextKind of its own: a feature over Person still reads it as a "person". */
 final case class Employee(name: String, team: String) extends Person
 object Employee:
   given ContextKind[Employee, "employee"] = ContextKind[Employee, "employee"](
-    "name" -> Call(_.name),
-    "team" -> Call(_.team)
+    "name" -> Attribute(_.name),
+    "team" -> Attribute(_.team)
   )
 
 /** Two ContextKinds for one type: a type is a context of exactly one kind. */
 final case class TwoKinds(id: String)
 object TwoKinds:
-  given asFirst: ContextKind[TwoKinds, "first"] = ContextKind[TwoKinds, "first"]("id" -> Call(_.id))
-  given asSecond: ContextKind[TwoKinds, "second"] = ContextKind[TwoKinds, "second"]("id" -> Call(_.id))
+  given asFirst: ContextKind[TwoKinds, "first"] = ContextKind[TwoKinds, "first"]("id" -> Attribute(_.id))
+  given asSecond: ContextKind[TwoKinds, "second"] = ContextKind[TwoKinds, "second"]("id" -> Attribute(_.id))
 
 /** The "account" entity in an old model, with the age kept as a string. */
 final case class LegacyAccount(id: String, age: String)
 object LegacyAccount:
   given ContextKind[LegacyAccount, "account"] = ContextKind[LegacyAccount, "account"](
-    "id"  -> Call(_.id),
-    "age" -> Call(_.age)
+    "id"  -> Attribute(_.id),
+    "age" -> Attribute(_.age)
   )
 
-/** The same old model, with the age converted in its Call to the type Account uses. */
+/** The same old model, with the age converted in its Attribute to the type Account uses. */
 final case class ConvertedAccount(id: String, age: String)
 object ConvertedAccount:
   given ContextKind[ConvertedAccount, "account"] = ContextKind[ConvertedAccount, "account"](
-    "id"  -> Call(_.id),
-    "age" -> Call(_.age.toInt)
+    "id"  -> Attribute(_.id),
+    "age" -> Attribute(_.age.toInt)
+  )
+
+/** The "account" entity keyed by another attribute than Account and GuestAccount. */
+final case class SessionAccount(id: String, sessionId: String)
+object SessionAccount:
+  given ContextKind[SessionAccount, "account"] = ContextKind[SessionAccount, "account"](
+    "id"        -> Attribute(_.id),
+    "sessionId" -> Key(_.sessionId)
   )
 
 /** Has no ContextKind at all. */
@@ -92,14 +100,14 @@ final case class Coupon(code: String)
 final case class RequestContext(region: String)
 object RequestContext:
   given ContextKind[RequestContext, "request"] = ContextKind[RequestContext, "request"](
-    "region" -> Call(_.region)
+    "region" -> Attribute(_.region)
   )
 
 /** Declares the kind "request", the kind of the ambient context RequestContext. */
 final case class ProxyRequest(region: String)
 object ProxyRequest:
   given ContextKind[ProxyRequest, "request"] = ContextKind[ProxyRequest, "request"](
-    "region" -> Call(_.region)
+    "region" -> Attribute(_.region)
   )
 
 /** One case per shape of a feature's context type. */
@@ -153,6 +161,12 @@ enum ConvertedAgeFeatures[T, V](val default: V) extends Feature[T, V]:
 
 object ConvertedAgeFeatures:
   given FeatureFamily[ConvertedAgeFeatures] = FeatureFamily.derived
+
+enum KeyConflictFeatures[T, V](val default: V) extends Feature[T, V]:
+  case AnyAccount extends KeyConflictFeatures[Account | SessionAccount, Boolean](false)
+
+object KeyConflictFeatures:
+  given FeatureFamily[KeyConflictFeatures] = FeatureFamily.derived
 
 enum TwoKindsFeatures[T, V](val default: V) extends Feature[T, V]:
   case ByTwoKinds extends TwoKindsFeatures[TwoKinds, Boolean](false)

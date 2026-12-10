@@ -65,7 +65,7 @@ private[abff] object MacroTypes:
           case _ =>
             report.errorAndAbort(
               s"""Missing given ContextKind[${short(tpe)}, ?]$role.
-                 |Declare it in the companion object of ${short(tpe)}, e.g.: given ContextKind[${short(tpe)}, "kind"] = ContextKind("field" -> Call(_.field))""".stripMargin
+                 |Declare it in the companion object of ${short(tpe)}, e.g.: given ContextKind[${short(tpe)}, "kind"] = ContextKind("field" -> Attribute(_.field))""".stripMargin
             )
 
   def contextKindOf[T: Type](using Quotes): Expr[ContextKind[T, ?]] =

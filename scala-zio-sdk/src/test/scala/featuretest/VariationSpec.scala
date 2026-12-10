@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, VariationDescription}
+import org.bvakulenko.zio.abff.{ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, VariationDescription}
 import zio.json.ast.Json
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
@@ -48,6 +48,32 @@ object VariationSpec extends ZIOSpecDefault:
           b1 <- bare(Checkout).variation(adult)
           b2 <- bare(Checkout).variation(teen)
         yield assertTrue(q1 == true, q2 == false, b1 == q1, b2 == q2)
+      }
+    ),
+    suite("key attribute")(
+      test("is an ordinary attribute, marked as the key in the descriptions") {
+        val checkout = schemas.descriptions.find(_.feature == "Checkout").toList.flatMap(_.fields)
+        assertTrue(
+          checkout.filter(_.key) == List(FieldDescriptor("account", "id", "string", key = true)),
+          fieldsOf(Checkout).get("account.id").contains("string")
+        )
+      },
+      test("of a union, when every member marks the same attribute") {
+        val payments = schemas.descriptions.find(_.feature == "Payments").toList.flatMap(_.fields)
+        assertTrue(payments.filter(_.key).map(_.qualifiedName) == List("account.id"))
+      },
+      test("a union whose members mark different attributes is rejected") {
+        ZIO.attempt(FeatureSchemas[KeyConflictFeatures, RequestContext]).either.map { result =>
+          assertTrue(
+            result.left.map(_.getMessage) ==
+              Left("Union members of kind 'account' have different key attributes: id, sessionId")
+          )
+        }
+      },
+      test("a kind has at most one key") {
+        ZIO.attempt(ContextKind[Cart, "cart"]("total" -> Key(_.items), "items" -> Key(_.items))).either.map {
+          result => assertTrue(result.left.map(_.getMessage) == Left("requirement failed: Kind 'cart' has several key attributes: total, items"))
+        }
       }
     ),
     suite("union: Payments over Account | GuestAccount")(
@@ -177,12 +203,12 @@ object VariationSpec extends ZIOSpecDefault:
           assertTrue(
             result.left.map(_.getMessage) == Left(
               "An attribute of a kind must have one type in all features: account.age is int in Current but string in Legacy. " +
-                "Give it one type, e.g. by converting the value in its Call."
+                "Give it one type, e.g. by converting the value in its Attribute."
             )
           )
         }
       },
-      test("types of one kind converting the value in their Call to one type are accepted") {
+      test("types of one kind converting the value in their Attribute to one type are accepted") {
         val ages = FeatureSchemas[ConvertedAgeFeatures, RequestContext].descriptions
           .map(_.fields.find(_.qualifiedName == "account.age"))
         assertTrue(ages == List(Some(FieldDescriptor("account", "age", "int")), Some(FieldDescriptor("account", "age", "int"))))

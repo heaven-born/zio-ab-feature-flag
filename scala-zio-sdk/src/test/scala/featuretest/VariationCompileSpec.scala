@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Call, ContextKind, EvaluationDetail, FeatureService}
+import org.bvakulenko.zio.abff.{Attribute, ContextKind, EvaluationDetail, FeatureService, Key}
 import org.bvakulenko.zio.abff.schema.{FeatureFamily, FeatureSchemas}
 import ShopFeatures.*
 import ShopFixtures.*
@@ -128,7 +128,7 @@ object VariationCompileSpec extends ZIOSpecDefault:
     suite("one ContextKind per type, from its companion")(
       test("a ContextKind given outside the companion does not compile, even of the same kind") {
         assertZIO(typeCheck("""
-          given ContextKind[Account, "account"] = ContextKind[Account, "account"]("id" -> Call(_.id))
+          given ContextKind[Account, "account"] = ContextKind[Account, "account"]("id" -> Attribute(_.id))
           feature(Checkout).variation(adult)
         """))(
           isLeft(
@@ -139,7 +139,7 @@ object VariationCompileSpec extends ZIOSpecDefault:
       },
       test("a ContextKind of another kind given outside the companion does not compile") {
         assertZIO(typeCheck("""
-          given ContextKind[Cart, "basket"] = ContextKind[Cart, "basket"]("total" -> Call(_.total))
+          given ContextKind[Cart, "basket"] = ContextKind[Cart, "basket"]("total" -> Attribute(_.total))
           feature(Upsell).variation(adult, bigCart)
         """))(isLeft(containsString("ContextKind of Cart must be given in the companion object of Cart")))
       },
@@ -151,7 +151,7 @@ object VariationCompileSpec extends ZIOSpecDefault:
       },
       test("the ambient context's ContextKind also has to be in its companion") {
         assertZIO(typeCheck("""
-          given ContextKind[RequestContext, "request"] = ContextKind[RequestContext, "request"]("region" -> Call(_.region))
+          given ContextKind[RequestContext, "request"] = ContextKind[RequestContext, "request"]("region" -> Attribute(_.region))
           FeatureSchemas[ShopFeatures, RequestContext]
         """))(isLeft(containsString("ContextKind of RequestContext must be given in the companion object of RequestContext")))
       },
@@ -207,6 +207,13 @@ object VariationCompileSpec extends ZIOSpecDefault:
       },
       test("does not drop C from the environment") {
         assertZIO(typeCheck("""val enabled: ZIO[Any, Nothing, Boolean] = feature(Checkout).variation(adult)"""))(isLeft)
+      }
+    ),
+    suite("key attribute")(
+      test("is a String or an Int") {
+        assertZIO(typeCheck("""KeyAttribute[Cart, Double](_.total)"""))(
+          isLeft(containsString("A key attribute is a String or an Int, not Double"))
+        )
       }
     ),
     suite("feature family")(

@@ -3,8 +3,10 @@ package org.bvakulenko.abff.rules
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** A field as a rule author (UI, server) sees it: referenced in rules as `kind.name`, or as `name` when unambiguous.
-  * `type` is one of the FieldType names: int, double, string, list[...]. */
-final case class FieldDescriptor(kind: String, name: String, `type`: String):
+  * `type` is one of the FieldType names: int, double, string, list[...].
+  * `key` marks the key attribute of its kind: a stable id of the entity (at most one per kind), which a UI
+  * highlights and percentage rollouts bucket by. */
+final case class FieldDescriptor(kind: String, name: String, `type`: String, key: Boolean = false):
   def qualifiedName: String = FieldDescriptor.qualified(kind, name)
 
 object FieldDescriptor:
