@@ -50,3 +50,4 @@ build/
 /build.sbt.semanticdb
 /.mcp.json
 /.idea/
+/project/project/metals.sbt
