@@ -3,9 +3,8 @@ package schema
 
 import scala.quoted.*
 
-trait FeatureCaseInfo[K, A]:
-  def name: String
-  def index: Int
+/** The feature case K, of type A: its name and its index in the enum (the index of its rules and schema). */
+final class FeatureCaseInfo[K, A](val name: String, val index: Int)
 
 object FeatureCaseInfo:
 
@@ -56,8 +55,4 @@ object FeatureCaseInfo:
         s"Cannot find enum case ${caseType.show} in ${enumSymbol.name}"
       )
 
-    '{
-      new FeatureCaseInfo[K, A]:
-        val name: String = ${ Expr(caseType.show) }
-        val index: Int = ${ Expr(index_) }
-    }
+    '{ FeatureCaseInfo[K, A](${ Expr(caseType.show) }, ${ Expr(index_) }) }

@@ -1,6 +1,7 @@
 package org.bvakulenko.zio.abff.featuretest
 
 import org.bvakulenko.zio.abff.{FeatureDescription, FieldDescriptor}
+import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
 import ShopFixtures.*
 
@@ -161,6 +162,32 @@ object CheckSpec extends ZIOSpecDefault:
       },
       test("the subtype's own attributes are not part of the context") {
         assertTrue(rejected(Staff, """team = "ops"""") == "Unknown field 'team'")
+      }
+    ),
+    suite("several features over one type")(
+      test("each feature has its own rules") {
+        val feature = service(Checkout -> "age >= 18", CheckoutV2 -> "age >= 40")
+        for
+          v1 <- feature(Checkout).check(adult)(control, treatment)
+          v2 <- feature(CheckoutV2).check(adult)(control, treatment)
+        yield assertTrue(v1 == "control", v2 == "treatment")
+      }
+    ),
+    suite("one type per attribute of a kind, in all features")(
+      test("an attribute of a kind with different types in different features is rejected") {
+        ZIO.attempt(FeatureSchemas[AgeConflictFeatures, RequestContext]).either.map { result =>
+          assertTrue(
+            result.left.map(_.getMessage) == Left(
+              "An attribute of a kind must have one type in all features: account.age is int in Current but string in Legacy. " +
+                "Give it one type, e.g. by converting the value in its Call."
+            )
+          )
+        }
+      },
+      test("types of one kind converting the value in their Call to one type are accepted") {
+        val ages = FeatureSchemas[ConvertedAgeFeatures, RequestContext].descriptions
+          .map(_.fields.find(_.qualifiedName == "account.age"))
+        assertTrue(ages == List(Some(FieldDescriptor("account", "age", "int")), Some(FieldDescriptor("account", "age", "int"))))
       }
     ),
     suite("ambient context: RequestContext")(

@@ -24,42 +24,17 @@ object FeatureFamily:
 
     import quotes.reflect.*
 
-    val fSymbol = TypeRepr.of[F].typeSymbol
-
-    val cases = fSymbol.children
-
-    if cases.isEmpty then
-      report.errorAndAbort(
-        s"${fSymbol.name} has no cases"
-      )
-
     val entries: List[Expr[FeatureCase[F, ?]]] =
-      cases.map { child =>
-
-        val parentType =
-          child.typeRef.baseType(fSymbol)
-
-        val argument = parentType match
-          case AppliedType(_, List(arg)) =>
-            arg.dealias
-
-          case other =>
-            report.errorAndAbort(
-              s"Cannot extract type argument from ${other.show}"
-            )
+      MacroTypes.featureCases(TypeRepr.of[F]).map { (name, argument) =>
 
         argument.asType match
           case '[a] if argument <:< TypeRepr.of[Tuple] =>
 
-            val elements = MacroTypes.tupleElements(argument).getOrElse {
-              report.errorAndAbort(s"Cannot read tuple elements of ${argument.show}")
-            }
-
-            val attributes = MacroTypes.tupleAttributes(elements)
+            val attributes = MacroTypes.tupleAttributes(MacroTypes.contextTypes(argument))
 
             '{
               FeatureCase[F, a](
-                ${Expr(child.name)},
+                ${Expr(name)},
                 ContextPart.tuple($attributes)
               ): FeatureCase[F, ?]
             }
@@ -70,7 +45,7 @@ object FeatureFamily:
 
             '{
               FeatureCase[F, a](
-                ${Expr(child.name)},
+                ${Expr(name)},
                 List(ContextPart.common($attributes))
               ): FeatureCase[F, ?]
             }

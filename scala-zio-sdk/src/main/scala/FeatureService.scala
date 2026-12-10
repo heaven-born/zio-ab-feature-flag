@@ -5,8 +5,6 @@ import storage.PredicateCache
 
 import zio.{Tag, TagK, ZIO, ZLayer}
 
-import scala.compiletime.summonFrom
-
 /** Checks features of the family FF (an enum whose cases are features).
   * C is the ambient context: a context (with its own ContextKind) taken from the ZIO environment and seen by
   * the rules of every feature, next to the contexts passed to `check`. */
@@ -17,40 +15,20 @@ trait FeatureService[FF[_], C] {
 
   trait FeatureOps[F]:
 
+    /** Runs `control` if a rule of the feature matches the gate (and the ambient context), else `treatment`.
+      * The gate is a value of the feature's type (a member of a union, a subtype) or the whole tuple.
+      * Inline only to derive how to read the gate; the rest is in checkImpl. */
     inline def check[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    ): ZIO[R & C, E, A] = {
-      summonFrom {
-        case tuple: (G <:< Tuple) =>
-          checkTupleImpl(gate)(control, treatment)(
-            using tuple, FeatureValuesOf.derived[FF, F, F, C]
-          )
-        case feature: (G <:< F) =>
-          checkFeatureImpl(gate)(control, treatment)(
-            using feature, FeatureValuesOf.derived[FF, F, G, C]
-          )
-        case _ =>
-          scala.compiletime.error("Context must be either a Tuple or a subtype of F")
-      }
-    }
+    ): ZIO[R & C, E, A] =
+      checkImpl(gate, FeatureValuesOf.derived[FF, F, G])(control, treatment)
 
-    protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
+    protected def checkImpl[G <: F, R, E, A](gate: G, valuesOf: FeatureValuesOf[FF, F, G])(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    )(using
-      G <:< Tuple,
-      FeatureValuesOf[FF, F, F]
-                                            ): ZIO[R & C, E, A]
+    ): ZIO[R & C, E, A]
 
-    protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
-      control: ZIO[R, E, A],
-      treatment: ZIO[R, E, A]
-    )(using
-      G <:< F,
-      FeatureValuesOf[FF, F, G]
-                                              ): ZIO[R & C, E, A]
-    
 }
 
 /** Checks features of the family FF against the rules in the PredicateCache, with the ambient context C. */
@@ -61,27 +39,13 @@ final class FeatureServiceLive[FF[_], C: Tag](
 
   def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
 
-    protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
-      control: ZIO[R, E, A],
-      treatment: ZIO[R, E, A]
-    )(using ev: G <:< Tuple, valuesOf: FeatureValuesOf[FF, F, F]): ZIO[R & C, E, A] =
-      // G <: F, so the tuple can be read as the whole case type F.
-      choose(valuesOf.values(gate))(control, treatment)
-
-
-    protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
-      control: ZIO[R, E, A],
-      treatment: ZIO[R, E, A]
-    )(using ev: G <:< F, valuesOf: FeatureValuesOf[FF, F, G]): ZIO[R & C, E, A] =
-      //TODO: add experiment info to open and closed ZIOs
-      choose(valuesOf.values(gate))(control, treatment) //TODO: performance improvement is needed inside values/create.
-
-    private def choose[R, E, A](values: List[(String, Any)])(
+    //TODO: add experiment info to the control and treatment ZIOs
+    protected def checkImpl[G <: F, R, E, A](gate: G, valuesOf: FeatureValuesOf[FF, F, G])(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
     ): ZIO[R & C, E, A] =
       ZIO.serviceWithZIO[C] { ambientContext =>
-        val context = schemas.create(info.index, values, ambientContext)
+        val context = schemas.create(info.index, valuesOf.values(gate), ambientContext)
         val pass = localStorage.predicates[v.type].exists(_.test(context))
         if (pass) control else treatment
       }

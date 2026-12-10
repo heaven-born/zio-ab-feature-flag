@@ -88,6 +88,9 @@ object CheckCompileSpec extends ZIOSpecDefault:
       }
     ),
     suite("feature")(
+      test("several features over one type compile") {
+        assertZIO(typeCheck("""feature(CheckoutV2).check(adult)(ZIO.unit, ZIO.unit)"""))(isRight)
+      },
       test("of another feature family is rejected by the service") {
         assertZIO(typeCheck("""feature(OtherFeatures.Banner).check(adult)(ZIO.unit, ZIO.unit)"""))(isLeft)
       },
@@ -163,32 +166,31 @@ object CheckCompileSpec extends ZIOSpecDefault:
       }
     ),
     suite("ambient context C")(
-      test("needs ContextKind, as its attributes are part of every feature context") {
+      test("FeatureSchemas rejects a tuple element of C's kind") {
         assertZIO(typeCheck("""
-          val withCoupon: FeatureService[ShopFeatures, Coupon] = null
-          withCoupon(Checkout).check(adult)(ZIO.unit, ZIO.unit)
-        """))(isLeft(containsString("Missing given ContextKind[Coupon, ?] for the ambient context")))
+          given FeatureFamily[TupleProxyFeatures] = FeatureFamily.derived
+          FeatureSchemas[TupleProxyFeatures, RequestContext]
+        """))(isLeft(containsString("Feature WithProxyOnly: ProxyRequest has the attribute kind \"request\"")))
       },
-      test("a feature type of C's kind does not compile") {
+      test("FeatureSchemas rejects a feature of C's kind even if no code checks it") {
         assertZIO(typeCheck("""
-          val proxies: FeatureService[ProxyFeatures, RequestContext] = null
-          proxies(ProxyFeatures.ByProxy).check(ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
+          given FeatureFamily[ProxyFeatures] = FeatureFamily.derived
+          FeatureSchemas[ProxyFeatures, RequestContext]
         """))(
           isLeft(
-            containsString("ProxyRequest has the attribute kind \"request\" of the ambient context RequestContext")
+            containsString("Feature ByProxy: ProxyRequest has the attribute kind \"request\" of the ambient context RequestContext")
           )
         )
       },
-      test("a tuple element of C's kind does not compile") {
-        assertZIO(typeCheck("""
-          val proxies: FeatureService[ProxyFeatures, RequestContext] = null
-          proxies(ProxyFeatures.WithProxy).check(adult, ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
-        """))(isLeft(containsString("ProxyRequest has the attribute kind \"request\"")))
+      test("FeatureSchemas needs ContextKind of the ambient context") {
+        assertZIO(typeCheck("""FeatureSchemas[ShopFeatures, Coupon]"""))(
+          isLeft(containsString("Missing given ContextKind[Coupon, ?] for the ambient context"))
+        )
       },
       test("a feature type of C's kind compiles with another ambient context") {
         assertZIO(typeCheck("""
-          val proxies: FeatureService[ProxyFeatures, Account] = null
-          proxies(ProxyFeatures.ByProxy).check(ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
+          given FeatureFamily[ProxyFeatures] = FeatureFamily.derived
+          FeatureSchemas[ProxyFeatures, Merchant]
         """))(isRight)
       }
     ),

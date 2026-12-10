@@ -111,3 +111,42 @@ private[abff] object MacroTypes:
            |A union is one entity seen through different types, so its members need the same KIND.""".stripMargin
       )
     Expr.ofList(attributes.map(_._2))
+
+  /** The cases of the feature family F: name and type argument (`case Upsell extends F[(Account, Cart)]`). */
+  def featureCases(using q: Quotes)(family: q.reflect.TypeRepr): List[(String, q.reflect.TypeRepr)] =
+    import q.reflect.*
+    val fSymbol = family.typeSymbol
+    val cases = fSymbol.children
+    if cases.isEmpty then
+      report.errorAndAbort(s"${fSymbol.name} has no cases")
+    cases.map { child =>
+      child.typeRef.baseType(fSymbol) match
+        case AppliedType(_, List(argument)) => child.name -> argument.dealias
+        case other => report.errorAndAbort(s"Cannot extract type argument from ${other.show}")
+    }
+
+  /** The context types of a case type: the elements of a tuple, or the members of a union (or the type itself). */
+  def contextTypes(using q: Quotes)(caseType: q.reflect.TypeRepr): List[q.reflect.TypeRepr] =
+    import q.reflect.*
+    if caseType <:< TypeRepr.of[Tuple] then
+      tupleElements(caseType).getOrElse(report.errorAndAbort(s"Cannot read tuple elements of ${caseType.show}"))
+    else unionMembers(caseType)
+
+  /** Fails compilation if a context of a case of F has the kind of the ambient context C. */
+  inline def ambientKindIsFree[F[_], C]: Unit =
+    ${ ambientKindIsFreeImpl[F, C] }
+
+  def ambientKindIsFreeImpl[F[_]: Type, C: Type](using Quotes): Expr[Unit] =
+    import quotes.reflect.*
+    val ambientType = TypeRepr.of[C]
+    val ambientKind = kindOf(contextKind(ambientType, " for the ambient context"), ambientType)
+    for
+      (feature, caseType) <- featureCases(TypeRepr.of[F])
+      contextType         <- contextTypes(caseType)
+    do
+      if kindOf(contextKind(contextType), contextType) == ambientKind then
+        report.errorAndAbort(
+          s"""Feature $feature: ${short(contextType)} has the attribute kind "$ambientKind" of the ambient context ${short(ambientType)}.
+             |A feature's contexts and the ambient context need different kinds.""".stripMargin
+        )
+    '{ () }

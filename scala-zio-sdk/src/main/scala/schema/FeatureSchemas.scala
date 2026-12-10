@@ -21,6 +21,10 @@ final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: Featu
   private val ambientGetters: List[(String, C => Any)] =
     ambientContext.fields.toList.map((name, call) => FieldDescriptor.qualified(ambientContext.kind, name) -> call.function)
 
+  ContextPart.checkOneTypePerAttribute(
+    family.cases.map(feature => feature.name -> feature.parts) :+ ("the ambient context" -> List(ambientPart))
+  )
+
   private val features: Vector[(String, ContextSchema)] =
     family.cases.toVector.map { feature =>
       if feature.parts.exists(_.kind == ambientPart.kind) then
@@ -67,8 +71,11 @@ final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: Featu
 
 object FeatureSchemas:
 
-  /** The schemas of F with the ambient context C, whose ContextKind is the one in C's companion. */
+  /** The schemas of F with the ambient context C, whose ContextKind is the one in C's companion.
+    * Everything `check` relies on is checked here, at compile time or when the schemas are created,
+    * so descriptions published from schemas that were created are valid even for features no code checks yet. */
   inline def apply[F[_], C](using family: FeatureFamily[F]): FeatureSchemas[F, C] =
+    MacroTypes.ambientKindIsFree[F, C]
     new FeatureSchemas(family, ContextKind.of[C])
 
   inline def layer[F[_]: {TagK, FeatureFamily}, C: Tag]: ULayer[FeatureSchemas[F, C]] =

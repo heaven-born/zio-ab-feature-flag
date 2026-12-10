@@ -43,11 +43,12 @@ final class TupleFeatureValuesOf[F[_], A, G <: A](
 
 object FeatureValuesOf:
 
-  /** For `check` of a service with context C: also fails compilation when a kind of the feature is C's kind. */
-  inline def derived[F[_], A, G <: A, C]: FeatureValuesOf[F, A, G] =
-    ${ derivedImpl[F, A, G, C] }
+  /** How `check` reads a gate G of a feature over A. A is a case type of F (FeatureCaseInfo checked it), and the
+    * kinds of A against the ambient context are checked by FeatureSchemas, so only the gate is looked at here. */
+  inline def derived[F[_], A, G <: A]: FeatureValuesOf[F, A, G] =
+    ${ derivedImpl[F, A, G] }
 
-  private def derivedImpl[F[_] : Type, A: Type, G <: A : Type, C: Type](
+  private def derivedImpl[F[_] : Type, A: Type, G <: A : Type](
                                                  using Quotes
                                                ): Expr[FeatureValuesOf[F, A, G]] =
 
@@ -55,45 +56,13 @@ object FeatureValuesOf:
 
     def short(t: TypeRepr): String = MacroTypes.short(t)
 
-    val fSymbol = TypeRepr.of[F].typeSymbol
     val target = TypeRepr.of[A].dealias
-
-    val matchingCases =
-      fSymbol.children.filter { child =>
-        child.typeRef.baseType(fSymbol) match
-          case AppliedType(_, List(arg)) =>
-            arg.dealias =:= target
-
-          case _ =>
-            false
-      }
-
-    if matchingCases.isEmpty then
-      report.errorAndAbort(
-        s"${target.show} is not a case type of ${fSymbol.name}"
-      )
-
-    if matchingCases.size > 1 then
-      report.errorAndAbort(
-        s"Multiple cases of ${fSymbol.name} have type ${target.show}"
-      )
-
-    val ambientType = TypeRepr.of[C]
-    val ambientKind = MacroTypes.kindOf(MacroTypes.contextKind(ambientType, " for the ambient context"), ambientType)
-
-    def checkKind(owner: TypeRepr, attributes: Expr[ContextKind[?, ?]]): Unit =
-      if MacroTypes.kindOf(attributes, owner) == ambientKind then
-        report.errorAndAbort(
-          s"""${short(owner)} has the attribute kind "$ambientKind" of the ambient context ${short(ambientType)}.
-             |A feature context and the ambient context need different kinds.""".stripMargin
-        )
 
     if target <:< TypeRepr.of[Tuple] then
       val elements = MacroTypes.tupleElements(target).getOrElse {
         report.errorAndAbort(s"Cannot read tuple elements of ${target.show}")
       }
-      elements.foreach(e => checkKind(e, MacroTypes.contextKind(e)))
-      val attributes = MacroTypes.tupleAttributes(elements)
+      val attributes = Expr.ofList(elements.map(MacroTypes.contextKind(_)))
       '{ TupleFeatureValuesOf[F, A, G]($attributes) }
     else
       val gate = TypeRepr.of[G].dealias
@@ -114,6 +83,5 @@ object FeatureValuesOf:
             s"${short(gate)} is a subtype of several members of ${short(target)}: ${several.map(short).mkString(", ")}; narrow it to one of them"
           )
       val attributes = MacroTypes.contextKind(member)
-      checkKind(member, attributes)
       // G <: member, so the member's attributes read a G
       '{ SingleFeatureValuesOf[F, A, G]($attributes.asInstanceOf[ContextKind[G, ?]]) }

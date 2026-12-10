@@ -14,7 +14,7 @@ val zioTest = Seq(
 )
 
 lazy val root = (project in file("."))
-  .aggregate(rulesValidator, zioSdk)
+  .aggregate(rulesValidator, zioSdk, zioSdkExample)
   .settings(
     name := "zio-ab-feature-flag",
     publish / skip := true
@@ -41,4 +41,14 @@ lazy val zioSdk = (project in file("scala-zio-sdk"))
       "org.ow2.asm" % "asm" % "9.11.1"
     ),
     zioTest
+  )
+
+/** A runnable ZIO app using the SDK. Kept out of scala-zio-sdk: code that expands the SDK's macros
+  * belongs to another module than the macros (IntelliJ's compile server hangs otherwise). */
+lazy val zioSdkExample = (project in file("scala-zio-sdk-example"))
+  .dependsOn(zioSdk)
+  .settings(
+    name := "scala-zio-sdk-example",
+    idePackagePrefix := Some("org.bvakulenko.zio.abff.example"),
+    publish / skip := true
   )

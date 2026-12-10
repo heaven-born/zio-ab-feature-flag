@@ -49,6 +49,35 @@ object ContextPart:
       throw new RuntimeException(s"Tuple elements share attribute kinds: ${clashing.mkString(", ")}")
     elements.map(of)
 
+  /** An attribute of a kind (`account.age`) has one type wherever the kind is used: in every feature
+    * (whatever type represents the kind there) and in the ambient context. Otherwise one rule would be valid
+    * for one feature and wrong for another. Different types of one kind may convert a value in their Call
+    * (e.g. `Call(_.age.toInt)`) to keep the attribute's type.
+    * `uses`: who uses the parts (a feature name, or the ambient context) -> its parts. */
+  def checkOneTypePerAttribute(uses: List[(String, List[ContextPart])]): Unit =
+    val attributes =
+      for
+        (user, parts) <- uses
+        part          <- parts
+        (name, tpe)   <- part.fields
+      yield (FieldDescriptor.qualified(part.kind, name), tpe.name, user)
+
+    val conflicts =
+      attributes
+        .groupBy(_._1)
+        .toList
+        .sortBy(_._1)
+        .collect { case (attribute, seen) if seen.map(_._2).distinct.size > 1 =>
+          val byType = seen.groupBy(_._2).toList.sortBy(_._1)
+          s"$attribute is " + byType.map((tpe, in) => s"$tpe in ${in.map(_._3).distinct.mkString(", ")}").mkString(" but ")
+        }
+
+    if conflicts.nonEmpty then
+      throw new IllegalArgumentException(
+        s"An attribute of a kind must have one type in all features: ${conflicts.mkString("; ")}. " +
+          "Give it one type, e.g. by converting the value in its Call."
+      )
+
   def build(parts: List[ContextPart]): ContextSchema =
     val builder = ContextBuilder()
     parts.foreach { part =>
