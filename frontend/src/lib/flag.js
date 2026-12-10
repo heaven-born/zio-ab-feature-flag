@@ -7,8 +7,8 @@ export const clone = (value) => JSON.parse(JSON.stringify(value))
 /** A new flag for a feature: off, serving the feature's default. A boolean one serves true when on and false
   * when off: the Basic mode's "on" and "off". */
 export function newFlag(description) {
-  const { type, default: fallback } = description.variation
-  const variations = type === 'boolean' ? [...BOOLEAN_VARIATIONS] : [fallback]
+  const { type, default: fallback, values = [] } = description.variation
+  const variations = type === 'boolean' ? [...BOOLEAN_VARIATIONS] : type === 'enum' ? [...values] : [fallback]
   const index = Math.max(0, variations.findIndex((v) => JSON.stringify(v) === JSON.stringify(fallback)))
   const boolean = type === 'boolean'
   return {
@@ -35,23 +35,39 @@ export const isStandardBoolean = (variations) =>
 /** Turns a boolean flag with other variations (made outside the UI, say [true] or [true, false]) into [false, true],
   * keeping what every rule, target and rollout serves. Variations that are not booleans serve false. */
 export function toStandardBoolean(config) {
-  const index = (i) => (config.variations[i] === true ? 1 : 0)
+  remapVariations(config, [...BOOLEAN_VARIATIONS], (value) => (value === true ? 1 : 0))
+}
+
+/** An enum flag offers exactly the enum's values (the names of its cases, as the code publishes them), in order. */
+export const isEnumList = (variations, values) =>
+  variations.length === values.length && variations.every((v, i) => v === values[i])
+
+/** Turns an enum flag into one with exactly the enum's values, keeping what every rule, target and rollout serves.
+  * Values the enum no longer has serve its default. */
+export function toEnumValues(config, values, fallback) {
+  const fallbackIndex = Math.max(0, values.indexOf(fallback))
+  remapVariations(config, [...values], (value) => (values.includes(value) ? values.indexOf(value) : fallbackIndex))
+}
+
+/** Replaces the variations of a flag; `indexOf(old value)` is the new index of what served it. */
+function remapVariations(config, variations, indexOf) {
+  const index = (i) => indexOf(config.variations[i])
   for (const s of [...config.rules, config.fallthrough]) {
     if (s.variation !== undefined) s.variation = index(s.variation)
     if (s.rollout) {
-      const weights = [0, 0]
+      const weights = variations.map(() => 0)
       for (const w of s.rollout.weights) weights[index(w.variation)] += w.weight
       s.rollout.weights = weights.map((weight, variation) => ({ variation, weight }))
     }
   }
   config.offVariation = index(config.offVariation)
-  const targets = [[], []]
+  const targets = variations.map(() => [])
   for (const t of config.targets ?? []) targets[index(t.variation)].push(...t.values)
   const attribute = config.targets?.[0]?.attribute
   config.targets = targets
     .map((values, variation) => ({ variation, values, ...(attribute ? { attribute } : {}) }))
     .filter((t) => t.values.length > 0)
-  config.variations = [...BOOLEAN_VARIATIONS]
+  config.variations = variations
 }
 
 export function variationLabel(variations, index) {

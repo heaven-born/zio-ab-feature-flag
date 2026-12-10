@@ -1,8 +1,12 @@
 <script>
-  import { isReferenced, isStandardBoolean, removeVariation, toStandardBoolean } from './flag.js'
+  import { isEnumList, isReferenced, isStandardBoolean, removeVariation, toEnumValues, toStandardBoolean } from './flag.js'
   import JsonInput from './JsonInput.svelte'
 
-  let { config = $bindable(), type } = $props()
+  /** `values` and `fallback`: an enum's values and default, as the code publishes them. */
+  let { config = $bindable(), type, values = [], fallback = null } = $props()
+
+  const missing = $derived(values.filter((v) => !config.variations.includes(v)))
+  const unknown = $derived(config.variations.filter((v) => !values.includes(v)))
 
   function add() {
     const initial = { boolean: !config.variations.at(-1), string: '', int: 0, double: 0, json: {} }[type] ?? null
@@ -15,7 +19,23 @@
   }
 </script>
 
-{#if type === 'boolean'}
+{#if type === 'enum'}
+  <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
+  {#if isEnumList(config.variations, values)}
+    <div class="boolean-variations">
+      {#each values as value}<span class="bool enum" class:default={value === fallback}
+        title={value === fallback ? 'The default in the code' : ''}>{value}</span>{/each}
+    </div>
+  {:else}
+    <div class="alert warn">
+      The variations of this flag, <code>{JSON.stringify(config.variations)}</code>, are not the values of the enum in the
+      code, <code>{JSON.stringify(values)}</code>{#if missing.length}: it has no {missing.join(', ')}{/if}{#if unknown.length}{missing.length ? ';' : ':'}
+      the code has no {unknown.join(', ')} any more{/if}.
+      <button onclick={() => toEnumValues(config, values, fallback)}>Use the values of the code</button>
+      keeps what every rule and target serves{#if unknown.length} (what served {unknown.join(', ')} serves {fallback}){/if}.
+    </div>
+  {/if}
+{:else if type === 'boolean'}
   <!-- A boolean flag serves false or true: nothing to add, remove or edit -->
   {#if isStandardBoolean(config.variations)}
     <div class="boolean-variations">
@@ -34,7 +54,23 @@
   {#each config.variations as value, i}
     <div class="variation">
       <span class="index">#{i}</span>
-      {#if type === 'boolean'}
+      {#if type === 'enum'}
+  <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
+  {#if isEnumList(config.variations, values)}
+    <div class="boolean-variations">
+      {#each values as value}<span class="bool enum" class:default={value === fallback}
+        title={value === fallback ? 'The default in the code' : ''}>{value}</span>{/each}
+    </div>
+  {:else}
+    <div class="alert warn">
+      The variations of this flag, <code>{JSON.stringify(config.variations)}</code>, are not the values of the enum in the
+      code, <code>{JSON.stringify(values)}</code>{#if missing.length}: it has no {missing.join(', ')}{/if}{#if unknown.length}{missing.length ? ';' : ':'}
+      the code has no {unknown.join(', ')} any more{/if}.
+      <button onclick={() => toEnumValues(config, values, fallback)}>Use the values of the code</button>
+      keeps what every rule and target serves{#if unknown.length} (what served {unknown.join(', ')} serves {fallback}){/if}.
+    </div>
+  {/if}
+{:else if type === 'boolean'}
         <select value={String(value)} onchange={(e) => (config.variations[i] = e.currentTarget.value === 'true')}>
           <option value="true">true</option>
           <option value="false">false</option>

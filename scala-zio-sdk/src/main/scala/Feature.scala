@@ -3,6 +3,9 @@ package org.bvakulenko.zio.abff
 import zio.json.JsonCodec
 import zio.json.ast.Json
 
+import scala.compiletime.{constValueTuple, summonAll}
+import scala.deriving.Mirror
+
 /** A feature evaluated on contexts of type T (a type, a union of types of one kind, or a tuple) that serves a value
   * of type V. A feature family is an enum whose cases are features, the default given with each case:
   * {{{
@@ -17,11 +20,19 @@ trait Feature[T, V]:
   def default: V
 
 /** A type of variation values: how they are named, encoded for the server and decoded from a flag config.
-  * Given for Boolean, String, Int, Double and, as JSON, for any type with a JsonCodec (a case class, say). */
+  * Given for Boolean, String, Int, Double and, as JSON, for any type with a JsonCodec (a case class, say).
+  * An enum whose cases have no parameters derives one, served as the names of its cases: the UI then offers exactly
+  * its values.
+  * {{{
+  * enum Recommender derives VariationType:
+  *   case Off, Popular, Personal
+  * }}} */
 trait VariationType[V]:
   def name: String
   def encode(value: V): Json
   def decode(json: Json): Either[String, V]
+  /** The values a variation may have, for an enum: the names of its cases. Empty: any value of the type. */
+  def values: List[String] = Nil
 
 object VariationType extends JsonVariationTypes:
 
@@ -29,6 +40,22 @@ object VariationType extends JsonVariationTypes:
   given VariationType[String] = VariationType.of(VariationTypeName.StringType)
   given VariationType[Int] = VariationType.of(VariationTypeName.IntType)
   given VariationType[Double] = VariationType.of(VariationTypeName.DoubleType)
+
+  /** For `derives VariationType` on an enum whose cases have no parameters. */
+  inline def derived[V](using m: Mirror.SumOf[V]): VariationType[V] =
+    val names = constValueTuple[m.MirroredElemLabels].toList.map(_.toString)
+    val cases = summonAll[Tuple.Map[m.MirroredElemTypes, ValueOf]].toList.map(_.asInstanceOf[ValueOf[V]].value)
+    enumeration(names, cases, m.ordinal)
+
+  private def enumeration[V](names: List[String], cases: List[V], ordinal: V => Int): VariationType[V] =
+    val byName = names.zip(cases).toMap
+    new VariationType[V]:
+      def name: String = VariationTypeName.EnumType
+      override def values: List[String] = names
+      def encode(value: V): Json = Json.Str(names(ordinal(value)))
+      def decode(json: Json): Either[String, V] = json match
+        case Json.Str(s) => byName.get(s).toRight(s"'$s' is not one of ${names.mkString(", ")}")
+        case other       => Left(s"Expected one of ${names.mkString(", ")}, got $other")
 
   private[abff] def of[V](typeName: String)(using codec: JsonCodec[V]): VariationType[V] =
     new VariationType[V]:

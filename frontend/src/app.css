@@ -210,3 +210,5 @@ td.name { font-weight: 600; }
 .simple .serve-line { margin-top: 0; }
 .radio { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .rule.bare { margin: 0; }
+.bool.enum { background: var(--accent-soft); color: var(--accent); }
+.bool.enum.default { box-shadow: inset 0 0 0 1.5px var(--accent); }

@@ -44,6 +44,14 @@ final case class ShippingOffer(name: String, price: Double)
 object ShippingOffer:
   given JsonCodec[ShippingOffer] = DeriveJsonCodec.gen
 
+/** Where product recommendations come from: a variation served as one of a fixed list of values. The UI offers
+  * exactly these, and the server refuses any other. */
+enum Recommender derives VariationType:
+  case Off, Popular, Personal
+
+enum MyEnum derives VariationType:
+  case Off, On, Something
+
 /** The features of the shop: the contexts each one is evaluated on, the type of its variations and its default. */
 enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
   /** A new checkout page, by customer: on or off. */
@@ -52,6 +60,11 @@ enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
   case CatalogLayout extends ShopFeatures[Customer, String]("list")
   /** The shipping offer, by customer and order. */
   case Shipping extends ShopFeatures[(Customer, Order), ShippingOffer](ShippingOffer("standard", 4.99))
+  /** The recommendations under the catalog, by customer. */
+  case Recommendations extends ShopFeatures[Customer, Recommender](Recommender.Popular)
+
+  case NewFeature extends ShopFeatures[Customer, MyEnum](MyEnum.Off)
+
 
 object ShopFeatures:
   given FeatureFamily[ShopFeatures] = FeatureFamily.derived

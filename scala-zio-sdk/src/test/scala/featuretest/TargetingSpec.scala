@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Attribute, ContextKind, EvaluationReason, Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, Key, Segment, Serve, Target}
+import org.bvakulenko.zio.abff.{Attribute, ContextKind, EvaluationReason, Feature, FeatureService, FeatureServiceLive, FlagChecker, FlagConfig, FlagRule, Key, Segment, Serve, Target, VariationType}
 import org.bvakulenko.zio.abff.flag.{FlagStoreLive, TestFlags}
 import org.bvakulenko.zio.abff.schema.{FeatureFamily, FeatureSchemas}
 import ShopFixtures.requestContext
@@ -21,9 +21,13 @@ object Visitor:
     "since"      -> Attribute(_.since)
   )
 
+enum Theme derives VariationType:
+  case Light, Dark, Contrast
+
 enum VisitorFeatures[T, V](val default: V) extends Feature[T, V]:
   case Beta extends VisitorFeatures[Visitor, Boolean](false)
   case Layout extends VisitorFeatures[Visitor, String]("list")
+  case Look extends VisitorFeatures[Visitor, Theme](Theme.Light)
 
 object VisitorFeatures:
   given FeatureFamily[VisitorFeatures] = FeatureFamily.derived
@@ -107,6 +111,23 @@ object TargetingSpec extends ZIOSpecDefault:
         b.value == "grid" && b.reason == EvaluationReason.TargetMatch, // bob is staff, but targeted first
         c.value == "cards" && c.reason == EvaluationReason.RuleMatch(0),
         d.value == "list"
+      )
+    },
+    test("an enum serves its cases by name, and no other value") {
+      val look = schemas.descriptions.find(_.feature == "Look").get
+      def flag(values: String*) =
+        FlagConfig("Look", on = true, values.toList.map(Json.Str(_)), List(FlagRule("""tags contains "vip"""", 1)), Serve.variation(0), 0)
+      val wrong = FlagChecker.check(flag("Light", "Blue"), look)
+      for
+        a <- service(flag("Light", "Dark"))()(Look).variation(anna)
+        b <- service(flag("Light", "Dark"))()(Look).variation(bob)
+      yield assertTrue(
+        look.variation.`type` == "enum",
+        look.variation.values == List("Light", "Dark", "Contrast"),
+        look.variation.default == Json.Str("Light"),
+        a == Theme.Dark,
+        b == Theme.Light,
+        wrong == Left(List("Variation 1 (enum): Expected one of Light, Dark, Contrast"))
       )
     },
     test("TestFlags set typed values from code, for everyone or by key") {

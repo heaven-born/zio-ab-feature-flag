@@ -11,7 +11,8 @@ final case class FeatureCase(
   variationType: VariationType[Any],
   default: Any
 ):
-  def variation: VariationDescription = VariationDescription(variationType.name, variationType.encode(default))
+  def variation: VariationDescription =
+    VariationDescription(variationType.name, variationType.encode(default), variationType.values)
 
 /** The feature family F (an enum of Features): its cases in order (the order of FeatureCaseInfo.index).
   * Derive it with `given FeatureFamily[MyFeatures] = FeatureFamily.derived`. */
@@ -41,7 +42,8 @@ object FeatureFamily:
             Expr.summon[VariationType[v]].getOrElse {
               report.errorAndAbort(
                 s"""Feature ${feature.name}: no VariationType[${MacroTypes.short(variation)}] for its variations.
-                   |Use Boolean, String, Int, Double, or a type with a zio.json JsonCodec (served as JSON).""".stripMargin
+                   |Use Boolean, String, Int, Double, an enum that derives VariationType, or a type with a zio.json
+                   |JsonCodec (served as JSON).""".stripMargin
               )
             }
 

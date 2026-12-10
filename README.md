@@ -57,6 +57,19 @@ The UI configures a flag and the server checks it. The SDK then evaluates it in 
 3. **Rules**, in order: the first that matches serves a variation or a percentage rollout.
 4. **The default rule** (fallthrough): a variation or a rollout.
 
+### Variation types
+
+A feature serves `Boolean`, `String`, `Int`, `Double`, an enum, or any type with a zio-json `JsonCodec` (as JSON).
+An enum whose cases have no parameters derives its type:
+
+```scala
+enum Recommender derives VariationType:
+  case Off, Popular, Personal
+```
+
+Its values are the names of its cases. The SDK publishes them with the feature, the UI offers exactly them (like
+`false` and `true` for a boolean), and the server refuses any other value.
+
 ### Rules
 
 | | |

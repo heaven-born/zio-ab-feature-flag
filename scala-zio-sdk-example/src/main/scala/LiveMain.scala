@@ -34,15 +34,16 @@ object LiveMain extends ZIOAppDefault:
     (Customer("emil", "CA", 35, List("vip"), LocalDate.of(2025, 2, 3)), Order(80.0, 2), RequestInfo("us", "web", "2.4.0"))
   )
 
-  /** What each visitor gets: the checkout, the catalog layout (with why) and the shipping offer. */
+  /** What each visitor gets: the checkout, the catalog layout (with why), the shipping offer and the recommender. */
   private def visit(customer: Customer, order: Order): ZIO[Features & RequestInfo, Nothing, String] =
     ZIO.serviceWithZIO[Features] { features =>
       for
         checkout <- features(NewCheckout).variation(customer)
         layout   <- features(CatalogLayout).variationDetail(customer)
         shipping <- features(Shipping).variation(customer, order)
+        recommender <- features(Recommendations).variation(customer)
       yield f"${customer.id}%-5s checkout=${if checkout then "new" else "classic"}%-7s " +
-        f"layout=${layout.value}%-6s ${layout.reason.toString}%-22s shipping=${shipping.name} ${shipping.price}%.2f"
+        f"layout=${layout.value}%-6s ${layout.reason.toString}%-22s shipping=${shipping.name} ${shipping.price}%.2f recommend=$recommender"
     }
 
   private val snapshot: ZIO[Features, Nothing, List[String]] =

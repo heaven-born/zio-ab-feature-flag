@@ -232,10 +232,13 @@
       <h2>Variations</h2>
       {#if view.description.variation.type === 'boolean'}
         <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>.</p>
+      {:else if view.description.variation.type === 'enum'}
+        <p class="muted">An enum: it serves one of the values the code has, the default outlined.</p>
       {:else}
         <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>.</p>
       {/if}
-      <VariationsEditor bind:config={draft} type={view.description.variation.type} />
+      <VariationsEditor bind:config={draft} type={view.description.variation.type}
+        values={view.description.variation.values} fallback={view.description.variation.default} />
     </section>
 
     {#if mode !== 'advanced'}

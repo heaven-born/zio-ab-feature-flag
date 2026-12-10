@@ -4,8 +4,9 @@ import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.json.ast.Json
 
 /** The variations of a feature, as the SDK describes them: the type of every variation value and the default the
-  * code serves when the flag cannot be evaluated (no flag config, an error). */
-final case class VariationDescription(`type`: String, default: Json)
+  * code serves when the flag cannot be evaluated (no flag config, an error). `values`: for an enum, its values (the
+  * names of its cases, in their order); the only values its variations may have. */
+final case class VariationDescription(`type`: String, default: Json, values: List[String] = Nil)
 
 object VariationDescription:
   given JsonCodec[VariationDescription] = DeriveJsonCodec.gen
@@ -19,9 +20,14 @@ object VariationTypeName:
   val DoubleType = "double"
   /** Any JSON value; its shape is checked by the SDK when it decodes the value. */
   val JsonType = "json"
+  /** One of a fixed list of strings: the cases of a Scala enum (VariationDescription.values). */
+  val EnumType = "enum"
 
-  def fits(variationType: String, value: Json): Either[String, Unit] =
+  /** `values`: the values of an enum type. */
+  def fits(variationType: String, value: Json, values: List[String] = Nil): Either[String, Unit] =
     (variationType, value) match
+      case (EnumType, Json.Str(s)) if values.contains(s)                       => Right(())
+      case (EnumType, _)                                                       => Left(s"Expected one of ${values.mkString(", ")}")
       case (BooleanType, _: Json.Bool)                                         => Right(())
       case (BooleanType, _)                                                    => Left("Expected Boolean")
       case (StringType, _: Json.Str)                                           => Right(())
@@ -207,7 +213,8 @@ object FlagChecker:
       if config.variations.isEmpty then List("A flag needs at least one variation")
       else
         config.variations.zipWithIndex.flatMap { (value, index) =>
-          VariationTypeName.fits(variationType, value).left.toOption.map(e => s"Variation $index ($variationType): $e")
+          VariationTypeName.fits(variationType, value, feature.variation.values).left.toOption
+            .map(e => s"Variation $index ($variationType): $e")
         }
 
     val targets = config.targets.zipWithIndex.map { (target, index) =>
