@@ -1,10 +1,10 @@
 package org.bvakulenko.zio.abff
-package asm
+package codegen
 
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes.*
 
-private[asm] object AsmUtils:
+private[codegen] object AsmUtils:
 
   val ObjectArrayDescriptor = "[Ljava/lang/Object;"
 

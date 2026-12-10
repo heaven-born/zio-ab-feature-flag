@@ -1,5 +1,5 @@
 package org.bvakulenko.zio.abff
-package `macro`
+package schema
 
 import scala.quoted.*
 

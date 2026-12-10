@@ -6,10 +6,10 @@ import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 /** What a server does: it gets the feature descriptions (JSON) published by the SDK and checks rules a UI sends. */
 object TypeCheckerSpec extends ZIOSpecDefault:
 
-  /** A tuple feature over (account, cart) and a merchant, plus the service context `request`, as the SDK describes it. */
+  /** A tuple feature over (account, cart) and a merchant, plus the ambient context `request`, as the SDK describes it. */
   private val json =
     """[
-      |  { "feature": "CrossBorder", "index": 0, "fields": [
+      |  { "feature": "CrossBorder", "fields": [
       |    { "kind": "account",  "name": "country", "type": "string" },
       |    { "kind": "account",  "name": "age",     "type": "int" },
       |    { "kind": "merchant", "name": "country", "type": "string" },

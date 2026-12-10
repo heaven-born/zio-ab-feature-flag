@@ -1,14 +1,16 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{FeatureContexts, FeatureService, FeatureServiceLive, PredicateCache}
-import org.bvakulenko.zio.abff.asm.CompiledPredicate
+import org.bvakulenko.zio.abff.{FeatureService, FeatureServiceLive}
+import org.bvakulenko.zio.abff.schema.FeatureSchemas
+import org.bvakulenko.zio.abff.storage.PredicateCache
+import org.bvakulenko.zio.abff.predicate.CompiledPredicate
 
 import zio.{ULayer, ZLayer}
 
 /** Predicates per feature case index, standing in for the predicate storage. */
 final class StubPredicateCache[F[_]](byCase: Map[Int, List[CompiledPredicate]]) extends PredicateCache[F]:
-  def predicates(futureCaseIndex: Int): List[CompiledPredicate] =
-    byCase.getOrElse(futureCaseIndex, Nil)
+  def predicates(featureIndex: Int): List[CompiledPredicate] =
+    byCase.getOrElse(featureIndex, Nil)
 
 object ShopFixtures:
 
@@ -30,21 +32,23 @@ object ShopFixtures:
 
   val coupon: Coupon = Coupon("SPRING")
 
+  val ann: Employee = Employee("ann", "ops")
+
   val eu: RequestContext = RequestContext("eu")
   val us: RequestContext = RequestContext("us")
 
   val requestContext: ULayer[RequestContext] = ZLayer.succeed(eu)
 
-  /** The contexts of the shop features, checked with RequestContext as the service context. */
-  val contexts: FeatureContexts[ShopFeatures, RequestContext] = FeatureContexts[ShopFeatures, RequestContext]
+  /** The schemas of the shop features, checked with RequestContext as the ambient context. */
+  val schemas: FeatureSchemas[ShopFeatures, RequestContext] = FeatureSchemas[ShopFeatures, RequestContext]
 
   /** Qualified field name -> type name of a feature case's context. */
   def fieldsOf(feature: ShopFeatures[?]): Map[String, String] =
-    contexts.schema(feature.ordinal).fields.map(f => f.qualifiedName -> f.attributeType.name).toMap
+    schemas.schema(feature.ordinal).fields.map(f => f.qualifiedName -> f.attributeType.name).toMap
 
   /** A rule as it comes from the server, parsed, checked and compiled for a feature case. */
   def rule(feature: ShopFeatures[?], text: String): Either[String, CompiledPredicate] =
-    contexts.compile(feature.ordinal, text)
+    schemas.compile(feature.ordinal, text)
 
   /** A service whose storage holds the given rules. */
   def service(rules: (ShopFeatures[?], String)*): FeatureService[ShopFeatures, RequestContext] =
@@ -54,4 +58,4 @@ object ShopFixtures:
           rule(feature, text).fold(error => throw IllegalArgumentException(s"Rule '$text': $error"), identity)
         }
         .map((feature, predicates) => feature.ordinal -> predicates.toList)
-    FeatureServiceLive[ShopFeatures, RequestContext](contexts, StubPredicateCache[ShopFeatures](compiled))
+    FeatureServiceLive[ShopFeatures, RequestContext](schemas, StubPredicateCache[ShopFeatures](compiled))

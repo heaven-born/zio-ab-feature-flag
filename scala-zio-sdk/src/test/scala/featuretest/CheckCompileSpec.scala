@@ -1,7 +1,7 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.FeatureService
-import org.bvakulenko.zio.abff.`macro`.ContextSchemas
+import org.bvakulenko.zio.abff.{Call, ContextKind, FeatureService}
+import org.bvakulenko.zio.abff.schema.{FeatureFamily, FeatureSchemas}
 import ShopFeatures.*
 import ShopFixtures.*
 
@@ -93,7 +93,7 @@ object CheckCompileSpec extends ZIOSpecDefault:
       },
       test("over a union of different kinds does not compile") {
         assertZIO(typeCheck("""
-          given ContextSchemas[MixedKindFeatures] = ContextSchemas.derived
+          given FeatureFamily[MixedKindFeatures] = FeatureFamily.derived
           val mixed: FeatureService[MixedKindFeatures, RequestContext] = null
           mixed(MixedKindFeatures.AccountOrMerchant).check(adult)(ZIO.unit, ZIO.unit)
         """))(
@@ -104,33 +104,70 @@ object CheckCompileSpec extends ZIOSpecDefault:
           )
         )
       },
-      test("over a type without FeatureAttributes is reported by name") {
+      test("over a type without ContextKind is reported by name") {
         assertZIO(typeCheck("""
           val coupons: FeatureService[CouponFeatures, RequestContext] = null
           coupons(CouponFeatures.ByCoupon).check(coupon)(ZIO.unit, ZIO.unit)
-        """))(isLeft(containsString("Missing given FeatureAttributes[Coupon, ?]")))
+        """))(isLeft(containsString("Missing given ContextKind[Coupon, ?]")))
       },
       test("over a tuple whose elements share a KIND does not compile") {
         assertZIO(typeCheck("""
-          given ContextSchemas[SameKindFeatures] = ContextSchemas.derived
+          given FeatureFamily[SameKindFeatures] = FeatureFamily.derived
           val pairs: FeatureService[SameKindFeatures, RequestContext] = null
           pairs(SameKindFeatures.Pair).check(adult, teen)(ZIO.unit, ZIO.unit)
         """))(isLeft(containsString("same attribute kind \"account\"")))
       },
-      test("over a tuple with an element without FeatureAttributes does not compile") {
+      test("over a tuple with an element without ContextKind does not compile") {
         assertZIO(typeCheck("""
-          given ContextSchemas[MissingAttributesFeatures] = ContextSchemas.derived
+          given FeatureFamily[MissingAttributesFeatures] = FeatureFamily.derived
           val withCoupon: FeatureService[MissingAttributesFeatures, RequestContext] = null
           withCoupon(MissingAttributesFeatures.WithCoupon).check(adult, coupon)(ZIO.unit, ZIO.unit)
-        """))(isLeft(containsString("Missing given FeatureAttributes[")))
+        """))(isLeft(containsString("Missing given ContextKind[")))
       }
     ),
-    suite("service context C")(
-      test("needs FeatureAttributes, as its attributes are part of every feature context") {
+    suite("one ContextKind per type, from its companion")(
+      test("a ContextKind given outside the companion does not compile, even of the same kind") {
+        assertZIO(typeCheck("""
+          given ContextKind[Account, "account"] = ContextKind[Account, "account"]("id" -> Call(_.id))
+          feature(Checkout).check(adult)(ZIO.unit, ZIO.unit)
+        """))(
+          isLeft(
+            containsString("ContextKind of Account must be given in the companion object of Account") &&
+              containsString("but the one in use is")
+          )
+        )
+      },
+      test("a ContextKind of another kind given outside the companion does not compile") {
+        assertZIO(typeCheck("""
+          given ContextKind[Cart, "basket"] = ContextKind[Cart, "basket"]("total" -> Call(_.total))
+          feature(Upsell).check(adult, bigCart)(ZIO.unit, ZIO.unit)
+        """))(isLeft(containsString("ContextKind of Cart must be given in the companion object of Cart")))
+      },
+      test("two ContextKinds for one type do not compile") {
+        assertZIO(typeCheck("""
+          val twoKinds: FeatureService[TwoKindsFeatures, RequestContext] = null
+          twoKinds(TwoKindsFeatures.ByTwoKinds).check(TwoKinds("x"))(ZIO.unit, ZIO.unit)
+        """))(isLeft(containsString("Several givens ContextKind[TwoKinds, ...]: a type is a context of exactly one kind")))
+      },
+      test("the ambient context's ContextKind also has to be in its companion") {
+        assertZIO(typeCheck("""
+          given ContextKind[RequestContext, "request"] = ContextKind[RequestContext, "request"]("region" -> Call(_.region))
+          FeatureSchemas[ShopFeatures, RequestContext]
+        """))(isLeft(containsString("ContextKind of RequestContext must be given in the companion object of RequestContext")))
+      },
+      test("a ContextKind can only be made by ContextKind(...), so its kind always matches its type") {
+        assertZIO(typeCheck("""new ContextKind[Account, "user"]("account", Map.empty)"""))(isLeft)
+      },
+      test("a subtype is accepted and read as the feature's type, whatever its own ContextKind") {
+        assertZIO(typeCheck("""feature(Staff).check(ann)(ZIO.unit, ZIO.unit)"""))(isRight)
+      }
+    ),
+    suite("ambient context C")(
+      test("needs ContextKind, as its attributes are part of every feature context") {
         assertZIO(typeCheck("""
           val withCoupon: FeatureService[ShopFeatures, Coupon] = null
           withCoupon(Checkout).check(adult)(ZIO.unit, ZIO.unit)
-        """))(isLeft(containsString("Missing given FeatureAttributes[Coupon, ?] for the service context")))
+        """))(isLeft(containsString("Missing given ContextKind[Coupon, ?] for the ambient context")))
       },
       test("a feature type of C's kind does not compile") {
         assertZIO(typeCheck("""
@@ -138,7 +175,7 @@ object CheckCompileSpec extends ZIOSpecDefault:
           proxies(ProxyFeatures.ByProxy).check(ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
         """))(
           isLeft(
-            containsString("ProxyRequest has the attribute kind \"request\" of the service context RequestContext")
+            containsString("ProxyRequest has the attribute kind \"request\" of the ambient context RequestContext")
           )
         )
       },
@@ -148,7 +185,7 @@ object CheckCompileSpec extends ZIOSpecDefault:
           proxies(ProxyFeatures.WithProxy).check(adult, ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
         """))(isLeft(containsString("ProxyRequest has the attribute kind \"request\"")))
       },
-      test("a feature type of C's kind compiles with another service context") {
+      test("a feature type of C's kind compiles with another ambient context") {
         assertZIO(typeCheck("""
           val proxies: FeatureService[ProxyFeatures, Account] = null
           proxies(ProxyFeatures.ByProxy).check(ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
@@ -156,7 +193,7 @@ object CheckCompileSpec extends ZIOSpecDefault:
       }
     ),
     suite("result type")(
-      test("requires the service context C in the environment") {
+      test("requires the ambient context C in the environment") {
         assertZIO(typeCheck("""
           val effect: ZIO[RequestContext, Nothing, Int] = feature(Checkout).check(adult)(one, two)
         """))(isRight)

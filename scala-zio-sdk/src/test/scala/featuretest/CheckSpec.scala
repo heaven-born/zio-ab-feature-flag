@@ -11,7 +11,7 @@ import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 /** Rules come as text (as from a server), are checked against the feature's context and decide the branch of `check`.
   * Current rule: some rule of the feature case matches -> control, otherwise treatment.
   * Context fields are named `kind.name`; a rule may drop the kind when only one kind has that name (as in SQL).
-  * Every context also has the fields of the service context RequestContext (kind "request"). */
+  * Every context also has the fields of the ambient context RequestContext (kind "request"). */
 object CheckSpec extends ZIOSpecDefault:
 
   private val control = ZIO.succeed("control")
@@ -22,7 +22,7 @@ object CheckSpec extends ZIOSpecDefault:
 
   def spec: Spec[Any, Any] = suite("check")(
     suite("single type: Checkout over Account")(
-      test("the context has the attributes of the type and of the service context, qualified by KIND") {
+      test("the context has the attributes of the type and of the ambient context, qualified by KIND") {
         assertTrue(
           fieldsOf(Checkout) == Map(
             "account.id" -> "string",
@@ -148,7 +148,22 @@ object CheckSpec extends ZIOSpecDefault:
         yield assertTrue(all3 == "control", otherOs == "treatment", fromFrance == "treatment", fewItems == "treatment")
       }
     ),
-    suite("service context: RequestContext")(
+    suite("subtype: Staff over the trait Person")(
+      test("the context is the trait's kind") {
+        assertTrue(fieldsOf(Staff) == Map("person.name" -> "string", "request.region" -> "string"))
+      },
+      test("a subtype with a ContextKind of its own is read with the trait's ContextKind") {
+        val feature = service(Staff -> """person.name = "ann"""")
+        for
+          employee <- feature(Staff).check(ann)(control, treatment)
+          other    <- feature(Staff).check(Employee("bob", "ops"))(control, treatment)
+        yield assertTrue(employee == "control", other == "treatment")
+      },
+      test("the subtype's own attributes are not part of the context") {
+        assertTrue(rejected(Staff, """team = "ops"""") == "Unknown field 'team'")
+      }
+    ),
+    suite("ambient context: RequestContext")(
       test("rules see its attributes, taken from the environment") {
         val feature = service(Checkout -> """region = "eu" and age >= 18""")
         val checked = feature(Checkout).check(adult)(control, treatment)
@@ -192,20 +207,26 @@ object CheckSpec extends ZIOSpecDefault:
       }
     ),
     suite("feature descriptions, for a server or UI to check rules")(
-      test("describe every field of every case, the service context included") {
-        val upsell = contexts.descriptions.find(_.feature == "Upsell")
+      test("describe every field of every case, the ambient context included") {
+        val upsell = schemas.descriptions.find(_.feature == "Upsell")
         assertTrue(
-          contexts.descriptions.map(_.feature) == ShopFeatures.values.toList.map(_.toString),
-          upsell.map(_.index).contains(Upsell.ordinal),
+          schemas.descriptions.map(_.feature) == ShopFeatures.values.toList.map(_.toString),
           upsell.exists(_.fields.contains(FieldDescriptor("account", "age", "int"))),
           upsell.exists(_.fields.contains(FieldDescriptor("request", "region", "string"))),
-          contexts.descriptions
+          schemas.descriptions
             .find(_.feature == "Mobile")
             .exists(_.fields.contains(FieldDescriptor("device", "apps", "list[string]")))
         )
       },
       test("round-trip through JSON") {
-        assertTrue(contexts.descriptionsJson.fromJson[List[FeatureDescription]] == Right(contexts.descriptions))
+        assertTrue(schemas.descriptionsJson.fromJson[List[FeatureDescription]] == Right(schemas.descriptions))
+      },
+      test("name features, not their index: the index stays inside the SDK") {
+        assertTrue(
+          !schemas.descriptionsJson.contains("index"),
+          ShopFeatures.values.toList.forall(f => schemas.indexOf(f.toString).contains(f.ordinal)),
+          schemas.indexOf("NoSuchFeature").isEmpty
+        )
       }
     ),
     suite("rules")(

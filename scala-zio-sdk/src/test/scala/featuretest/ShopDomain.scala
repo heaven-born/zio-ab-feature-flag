@@ -1,14 +1,14 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Call, FeatureAttributes}
-import org.bvakulenko.zio.abff.`macro`.ContextSchemas
+import org.bvakulenko.zio.abff.{Call, ContextKind}
+import org.bvakulenko.zio.abff.schema.FeatureFamily
 
 // A test-only domain, independent of the givens and enums of the main code.
 // Attributes live in the companions, so they are found through the implicit scope without imports.
 
 final case class Account(id: String, country: String, age: Int)
 object Account:
-  given FeatureAttributes[Account, "account"] = FeatureAttributes[Account, "account"](
+  given ContextKind[Account, "account"] = ContextKind[Account, "account"](
     "id"      -> Call(_.id),
     "country" -> Call(_.country),
     "age"     -> Call(_.age)
@@ -18,7 +18,7 @@ object Account:
   * Common attributes with Account: id, country. */
 final case class GuestAccount(id: String, country: String, sessionId: String)
 object GuestAccount:
-  given FeatureAttributes[GuestAccount, "account"] = FeatureAttributes[GuestAccount, "account"](
+  given ContextKind[GuestAccount, "account"] = ContextKind[GuestAccount, "account"](
     "id"        -> Call(_.id),
     "country"   -> Call(_.country),
     "sessionId" -> Call(_.sessionId)
@@ -27,39 +27,61 @@ object GuestAccount:
 /** Another entity that also has a `country`. */
 final case class Merchant(country: String, rating: Double)
 object Merchant:
-  given FeatureAttributes[Merchant, "merchant"] = FeatureAttributes[Merchant, "merchant"](
+  given ContextKind[Merchant, "merchant"] = ContextKind[Merchant, "merchant"](
     "country" -> Call(_.country),
     "rating"  -> Call(_.rating)
   )
 
 final case class Cart(total: Double, items: Int)
 object Cart:
-  given FeatureAttributes[Cart, "cart"] = FeatureAttributes[Cart, "cart"](
+  given ContextKind[Cart, "cart"] = ContextKind[Cart, "cart"](
     "total" -> Call(_.total),
     "items" -> Call(_.items)
   )
 
 final case class Device(os: String, apps: List[String])
 object Device:
-  given FeatureAttributes[Device, "device"] = FeatureAttributes[Device, "device"](
+  given ContextKind[Device, "device"] = ContextKind[Device, "device"](
     "os"   -> Call(_.os),
     "apps" -> Call(_.apps)
   )
 
-/** Has no FeatureAttributes at all. */
+/** A context declared on a trait. */
+trait Person:
+  def name: String
+object Person:
+  given ContextKind[Person, "person"] = ContextKind[Person, "person"](
+    "name" -> Call(_.name)
+  )
+
+/** A subtype of Person with a ContextKind of its own: a feature over Person still reads it as a "person". */
+final case class Employee(name: String, team: String) extends Person
+object Employee:
+  given ContextKind[Employee, "employee"] = ContextKind[Employee, "employee"](
+    "name" -> Call(_.name),
+    "team" -> Call(_.team)
+  )
+
+/** Two ContextKinds for one type: a type is a context of exactly one kind. */
+final case class TwoKinds(id: String)
+object TwoKinds:
+  given asFirst: ContextKind[TwoKinds, "first"] = ContextKind[TwoKinds, "first"]("id" -> Call(_.id))
+  given asSecond: ContextKind[TwoKinds, "second"] = ContextKind[TwoKinds, "second"]("id" -> Call(_.id))
+
+/** Has no ContextKind at all. */
 final case class Coupon(code: String)
 
-/** The service context C: its attributes are part of every feature's context. */
+/** The ambient context C: its attributes are part of every feature's context. */
 final case class RequestContext(region: String)
 object RequestContext:
-  given FeatureAttributes[RequestContext, "request"] = FeatureAttributes[RequestContext, "request"](
+  given ContextKind[RequestContext, "request"] = ContextKind[RequestContext, "request"](
     "region" -> Call(_.region)
   )
 
-/** Declares the kind "request", the kind of the service context RequestContext. */
+/** Declares the kind "request", the kind of the ambient context RequestContext. */
 final case class ProxyRequest(region: String)
 object ProxyRequest:
-  given FeatureAttributes[ProxyRequest, "request"] = FeatureAttributes[ProxyRequest, "request"](
+  given ContextKind[ProxyRequest, "request"] = ContextKind[ProxyRequest, "request"](
     "region" -> Call(_.region)
   )
 
@@ -75,9 +97,11 @@ enum ShopFeatures[T]:
   case CrossBorder extends ShopFeatures[(Account, Merchant)]
   /** A tuple of three, with a List attribute. */
   case Mobile extends ShopFeatures[(Account, Device, Cart)]
+  /** A trait type: subtypes are read as the trait. */
+  case Staff extends ShopFeatures[Person]
 
 object ShopFeatures:
-  given ContextSchemas[ShopFeatures] = ContextSchemas.derived
+  given FeatureFamily[ShopFeatures] = FeatureFamily.derived
 
 /** A second feature family, to check that a service only takes its own features. */
 enum OtherFeatures[T]:
@@ -95,10 +119,13 @@ enum MixedKindFeatures[T]:
 enum MissingAttributesFeatures[T]:
   case WithCoupon extends MissingAttributesFeatures[(Account, Coupon)]
 
+enum TwoKindsFeatures[T]:
+  case ByTwoKinds extends TwoKindsFeatures[TwoKinds]
+
 enum CouponFeatures[T]:
   case ByCoupon extends CouponFeatures[Coupon]
 
-/** Features over a type of the service context's kind. */
+/** Features over a type of the ambient context's kind. */
 enum ProxyFeatures[T]:
   case ByProxy extends ProxyFeatures[ProxyRequest]
   case WithProxy extends ProxyFeatures[(Account, ProxyRequest)]

@@ -1,25 +1,26 @@
 package org.bvakulenko.zio.abff
-package `macro`
+package schema
 import scala.quoted.*
 
-/** The context parts of one case of the feature family F (without the service context). */
-case class FeatureSchema[F[_], A](
-                                   name: String,
-                                   parts: List[ContextPart]
-                                 )
+/** One case of the feature family F over A: its name and the parts of its context (without the ambient context). */
+case class FeatureCase[F[_], A](
+                                 name: String,
+                                 parts: List[ContextPart]
+                               )
 
-/** The context parts of every case of F, in case order (the order of FeatureCaseInfo.index). */
-trait ContextSchemas[F[_]]:
-  def all: List[FeatureSchema[F, ?]]
+/** The feature family F (an enum whose cases are features): its cases in order (the order of FeatureCaseInfo.index).
+  * Derive it with `given FeatureFamily[MyFeatures] = FeatureFamily.derived`. */
+trait FeatureFamily[F[_]]:
+  def cases: List[FeatureCase[F, ?]]
 
-object ContextSchemas:
+object FeatureFamily:
 
-  inline def derived[F[_]]: ContextSchemas[F] =
+  inline def derived[F[_]]: FeatureFamily[F] =
     ${ derivedImpl[F] }
 
   private def derivedImpl[F[_]: Type](
                                        using Quotes
-                                     ): Expr[ContextSchemas[F]] =
+                                     ): Expr[FeatureFamily[F]] =
 
     import quotes.reflect.*
 
@@ -32,7 +33,7 @@ object ContextSchemas:
         s"${fSymbol.name} has no cases"
       )
 
-    val entries: List[Expr[FeatureSchema[F, ?]]] =
+    val entries: List[Expr[FeatureCase[F, ?]]] =
       cases.map { child =>
 
         val parentType =
@@ -57,10 +58,10 @@ object ContextSchemas:
             val attributes = MacroTypes.tupleAttributes(elements)
 
             '{
-              FeatureSchema[F, a](
+              FeatureCase[F, a](
                 ${Expr(child.name)},
                 ContextPart.tuple($attributes)
-              ): FeatureSchema[F, ?]
+              ): FeatureCase[F, ?]
             }
 
           case '[a] =>
@@ -68,16 +69,16 @@ object ContextSchemas:
             val attributes = MacroTypes.unionAttributes(argument)
 
             '{
-              FeatureSchema[F, a](
+              FeatureCase[F, a](
                 ${Expr(child.name)},
                 List(ContextPart.common($attributes))
-              ): FeatureSchema[F, ?]
+              ): FeatureCase[F, ?]
             }
       }
 
     val all0 = Expr.ofList(entries)
 
     '{
-      new ContextSchemas[F]:
-        val all: List[FeatureSchema[F, ?]] = $all0
+      new FeatureFamily[F]:
+        val cases: List[FeatureCase[F, ?]] = $all0
     }

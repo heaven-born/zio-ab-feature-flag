@@ -1,6 +1,7 @@
 package org.bvakulenko.zio.abff
+package predicate
 
-import asm.{ContextField, ContextSchema}
+import codegen.{ContextField, ContextSchema}
 
 /** Builds the Expr of a rule for the ExprCompiler: the rule is type-checked with the server's TypeChecker
   * (so client and server accept the same rules), then its fields are typed with the context's AttributeTypes. */

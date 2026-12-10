@@ -1,5 +1,5 @@
 package org.bvakulenko.zio.abff
-package asm
+package codegen
 
 import scala.collection.mutable
 

@@ -1,5 +1,7 @@
 package org.bvakulenko.zio.abff
-package asm
+package codegen
+
+import predicate.{CompiledPredicate, Expr, TypedField}
 
 
 import org.objectweb.asm.ClassWriter
@@ -177,7 +179,7 @@ class ExprCompiler(schema: ContextSchema):
 
         mv.visitLabel(endLabel)
 
-      case c: Expr.Compare[?, ?] =>
+      case c: Expr.Compare[?] =>
 
         emitComparison(
           mv,
@@ -188,7 +190,7 @@ class ExprCompiler(schema: ContextSchema):
           className
         )
 
-      case in: Expr.In[?, ?] =>
+      case in: Expr.In[?] =>
 
         emitIn(
           mv,

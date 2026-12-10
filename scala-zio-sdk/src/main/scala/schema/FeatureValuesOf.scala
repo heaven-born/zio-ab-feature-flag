@@ -1,5 +1,5 @@
 package org.bvakulenko.zio.abff
-package `macro`
+package schema
 
 import scala.quoted.*
 
@@ -10,7 +10,7 @@ trait FeatureValuesOf[F[_], A, G <: A]:
 
 /** A plain type or a union member: every attribute of G. */
 final class SingleFeatureValuesOf[F[_], A, G <: A](
-  attributes: FeatureAttributes[G, ?]
+  attributes: ContextKind[G, ?]
 ) extends FeatureValuesOf[F, A, G]:
 
   private val getters: List[(String, G => Any)] =
@@ -21,7 +21,7 @@ final class SingleFeatureValuesOf[F[_], A, G <: A](
 
 /** A tuple: every attribute of every element, each read from its element. */
 final class TupleFeatureValuesOf[F[_], A, G <: A](
-  elementAttributes: List[FeatureAttributes[?, ?]]
+  elementAttributes: List[ContextKind[?, ?]]
 ) extends FeatureValuesOf[F, A, G]:
 
   private val getters: List[(String, scala.Product => Any)] =
@@ -53,7 +53,7 @@ object FeatureValuesOf:
 
     import quotes.reflect.*
 
-    def short(t: TypeRepr): String = t.show(using Printer.TypeReprShortCode)
+    def short(t: TypeRepr): String = MacroTypes.short(t)
 
     val fSymbol = TypeRepr.of[F].typeSymbol
     val target = TypeRepr.of[A].dealias
@@ -78,49 +78,42 @@ object FeatureValuesOf:
         s"Multiple cases of ${fSymbol.name} have type ${target.show}"
       )
 
-    val contextType = TypeRepr.of[C]
-    val contextKind = MacroTypes.kindOf(
-      Expr.summon[FeatureAttributes[C, ?]].getOrElse {
-        report.errorAndAbort(
-          s"""Missing given FeatureAttributes[${short(contextType)}, ?] for the service context.
-             |Its attributes can be used in the rules of every feature.""".stripMargin
-        )
-      },
-      contextType
-    )
+    val ambientType = TypeRepr.of[C]
+    val ambientKind = MacroTypes.kindOf(MacroTypes.contextKind(ambientType, " for the ambient context"), ambientType)
 
-    def checkKind(owner: TypeRepr, attributes: Expr[FeatureAttributes[?, ?]]): Unit =
-      if MacroTypes.kindOf(attributes, owner) == contextKind then
+    def checkKind(owner: TypeRepr, attributes: Expr[ContextKind[?, ?]]): Unit =
+      if MacroTypes.kindOf(attributes, owner) == ambientKind then
         report.errorAndAbort(
-          s"""${short(owner)} has the attribute kind "$contextKind" of the service context ${short(contextType)}.
-             |A feature context and the service context need different kinds.""".stripMargin
+          s"""${short(owner)} has the attribute kind "$ambientKind" of the ambient context ${short(ambientType)}.
+             |A feature context and the ambient context need different kinds.""".stripMargin
         )
 
     if target <:< TypeRepr.of[Tuple] then
       val elements = MacroTypes.tupleElements(target).getOrElse {
         report.errorAndAbort(s"Cannot read tuple elements of ${target.show}")
       }
-      elements.foreach(e => checkKind(e, MacroTypes.summonAttributes(e)))
+      elements.foreach(e => checkKind(e, MacroTypes.contextKind(e)))
       val attributes = MacroTypes.tupleAttributes(elements)
       '{ TupleFeatureValuesOf[F, A, G]($attributes) }
     else
-      val attributes =
-        Expr.summon[FeatureAttributes[G, ?]].getOrElse {
-          val gate = TypeRepr.of[G].dealias
-          def members(t: TypeRepr): List[TypeRepr] = t.dealias match
-            case OrType(left, right) => members(left) ++ members(right)
-            case other               => List(other)
-          gate match
-            case OrType(_, _) =>
-              report.errorAndAbort(
-                s"""check needs a value of one concrete type, but got a value of the union type ${short(gate)}.
-                   |Attributes are declared per type, so narrow the value first (e.g. with a match) to one of: ${members(gate).map(short).mkString(", ")}""".stripMargin
-              )
-            case _ =>
-              report.errorAndAbort(
-                s"""Missing given FeatureAttributes[${short(gate)}, ?].
-                   |Declare one, e.g.: given FeatureAttributes[${short(gate)}, "kind"] = FeatureAttributes("field" -> Call(_.field))""".stripMargin
-              )
-        }
-      checkKind(TypeRepr.of[G], attributes)
-      '{ SingleFeatureValuesOf[F, A, G]($attributes) }
+      val gate = TypeRepr.of[G].dealias
+      val members = MacroTypes.unionMembers(target)
+      gate match
+        case OrType(_, _) =>
+          report.errorAndAbort(
+            s"""check needs a value of one concrete type, but got a value of the union type ${short(gate)}.
+               |Attributes are declared per type, so narrow the value first (e.g. with a match) to one of: ${members.map(short).mkString(", ")}""".stripMargin
+          )
+        case _ => ()
+      // The value is read as the member of the feature's type it belongs to: a subtype's own ContextKind is not used.
+      val member = members.filter(m => gate <:< m) match
+        case List(single) => single
+        case Nil          => report.errorAndAbort(s"${short(gate)} is not a member of ${short(target)}")
+        case several =>
+          report.errorAndAbort(
+            s"${short(gate)} is a subtype of several members of ${short(target)}: ${several.map(short).mkString(", ")}; narrow it to one of them"
+          )
+      val attributes = MacroTypes.contextKind(member)
+      checkKind(member, attributes)
+      // G <: member, so the member's attributes read a G
+      '{ SingleFeatureValuesOf[F, A, G]($attributes.asInstanceOf[ContextKind[G, ?]]) }

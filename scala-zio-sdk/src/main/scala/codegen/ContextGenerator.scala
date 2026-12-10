@@ -1,5 +1,5 @@
 package org.bvakulenko.zio.abff
-package asm
+package codegen
 
 
 import org.objectweb.asm.*

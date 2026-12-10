@@ -1,6 +1,8 @@
 package org.bvakulenko.zio.abff
+package example
 
-import asm.{ContextBuilder, ExprCompiler}
+import codegen.{ContextBuilder, ExprCompiler}
+import predicate.{Expr, ExprBuilder}
 
 import zio.json.EncoderOps
 
