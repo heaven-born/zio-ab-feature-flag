@@ -6,7 +6,7 @@ import asm.{CompiledPredicate, ExprCompiler}
 import zio.{Ref, Tag, TagK, ULayer, ZIO, ZLayer}
 import org.objectweb.asm.{Opcodes, Type}
 
-import scala.compiletime.{summonFrom, summonInline}
+import scala.compiletime.summonFrom
 import scala.util.NotGiven
 
 
@@ -76,30 +76,6 @@ object AttributeType:
       )
     def ordering = None
 
-case class Test(name: String, list: List[String])
-case class User(name: String, age: Int)
-case class Order(total: String, id: Long)
-case class Product(price: String, sku: String)
-
-case class DefaultContext(nodeId:String = "default")
-
-given FeatureAttributes[Test,"test"] = FeatureAttributes[Test,"test"](
-  "name" -> Call(_.name),
-  "list" -> Call(_.list)
-)
-
-given FeatureAttributes[User,"user"] = FeatureAttributes[User,"user"](
-  "name" -> Call(_.name),
-)
-
-given FeatureAttributes[Product,"product"] = FeatureAttributes[Product,"product"](
-  "price" -> Call(_.price),
-)
-
-given FeatureAttributes[DefaultContext,"node"] = FeatureAttributes[DefaultContext,"node"](
-  "nodeId" -> Call(_.nodeId),
-)
-
 trait Call[T,R] {
   def function:T=>R
   def tpe: AttributeType[R]
@@ -113,23 +89,32 @@ object Call {
     }
 }
 
+/** Attributes of T. KIND (a string literal type) is the namespace of the attributes:
+  * in a tuple context the field `name` of kind `user` is addressed as `user.name`. */
 trait FeatureAttributes[T,KIND<:String] {
+  def kind: String
   val fields: Map[String, Call[T,?] ]
 }
 
 object FeatureAttributes {
-  def apply[T,KIND<:String](attributes: (String, Call[T,?]) *): FeatureAttributes[T,KIND] =
+
+  private val Identifier = "[A-Za-z_][A-Za-z0-9_]*".r
+
+  def apply[T, KIND <: String : ValueOf](attributes: (String, Call[T,?]) *): FeatureAttributes[T,KIND] =
+    val kind0 = valueOf[KIND]
+    require(Identifier.matches(kind0), s"Invalid attribute kind: '$kind0'")
+    attributes.map(_._1).filterNot(Identifier.matches).foreach { name =>
+      throw new IllegalArgumentException(s"Invalid attribute name '$name' of kind '$kind0'")
+    }
+    require(attributes.map(_._1).distinct.size == attributes.size, s"Duplicate attribute names of kind '$kind0'")
     new FeatureAttributes[T,KIND] {
+      val kind: String = kind0
       val fields: Map[String, Call[T,?]] = attributes.toMap
     }
-}
 
-enum Features[T] {
-  case NewUser extends Features[Test | User]
-  case NewUser2 extends Features[User]
-  case NewUser3 extends Features[(User , Product)]
+  /** Full name of a field in a context: `kind.field`. */
+  def qualified(kind: String, field: String): String = s"$kind.$field"
 }
-
 
 trait FeatureService[T[_],C] {
 
@@ -145,11 +130,11 @@ trait FeatureService[T[_],C] {
       summonFrom {
         case tuple: (G <:< Tuple) =>
           checkTupleImpl(gate)(control, treatment)(
-            using tuple, summonInline[FeatureSchemaOf[T, F, F]]
+            using tuple, FeatureSchemaOf.derived[T, F, F]
           )
         case feature: (G <:< F) =>
           checkFeatureImpl(gate)(control, treatment)(
-            using feature, summonInline[FeatureAttributes[G, ?]], summonInline[FeatureSchemaOf[T, F, G]]
+            using feature, FeatureSchemaOf.derived[T, F, G]
           )
         case _ =>
           scala.compiletime.error("Context must be either a Tuple or a subtype of F")
@@ -169,7 +154,6 @@ trait FeatureService[T[_],C] {
       treatment: ZIO[R, E, A]
     )(using
       G <:< F,
-      FeatureAttributes[G, ?],
       FeatureSchemaOf[T, F, G]
                                               ): ZIO[R & C, E, A]
     
@@ -244,21 +228,25 @@ final class FeatureServiceLive[FF[_],C](localStorage: PredicateCache[FF])(using 
     protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    )(using ev: G <:< Tuple, ss: FeatureSchemaOf[FF, F, F] ): ZIO[R & C, E, A] = {
-      ???
-    }
+    )(using ev: G <:< Tuple, ss: FeatureSchemaOf[FF, F, F]): ZIO[R & C, E, A] =
+      // G <: F, so the tuple can be fed to the schema of the whole case type F.
+      choose(ss.create(gate))(control, treatment)
 
 
     protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    )(using ev: G <:< F, fa: FeatureAttributes[G, ?], ss: FeatureSchemaOf[FF, F, G] ): ZIO[R & C, E, A] = {
+    )(using ev: G <:< F, ss: FeatureSchemaOf[FF, F, G]): ZIO[R & C, E, A] = {
 
       //FIXME: add  C (context) to FeatureSchemaOf or something like this.
       //TODO: add experiment info to open and closed ZIOs
+      choose(ss.create(gate))(control, treatment) //TODO: performance improvement is needed inside create.
+    }
 
-      println(s"index ${info.index}")
-      val context = ss.create(gate) //TODO: performance improvement is needed inside create.
+    private def choose[R, E, A](context: AnyRef)(
+      control: ZIO[R, E, A],
+      treatment: ZIO[R, E, A]
+    ): ZIO[R & C, E, A] = {
       val predicates = localStorage.predicates[v.type]
       val pass = predicates.map(_.test(context)).exists(identity)
       if (pass) control else treatment
@@ -285,39 +273,6 @@ object FeatureServiceLive {
   //
 // )
 //}
-
-import zio.*
-import Features.*
-
-object MainZio extends ZIOAppDefault {
-
-  def run: ZIO[Any, Any, Unit] = {
-
-    given schemas: ContextSchemas[Features] = ContextSchemas.derived
-
-    val layer =  DataServiceLive.layer[Features] >>> PredicateCacheLive.layer[Features] >>> FeatureServiceLive.layer[Features,DefaultContext]
-
-    //val feature = FeatureServiceLive[Features,DefaultContext](predicateCache)
-    import scala.compiletime.testing.{typeChecks, typeCheckErrors}
-
-    val user: User = User("", 6)
-    val test: Test = Test("",List())
-    val product: Product = Product("d", "d")
-
-    //assert(!typeChecks("""val x: Int = "строка" """))
-
-     val kk = for {
-       feature <- ZIO.service[FeatureService[Features, DefaultContext]]
-       kk = feature(NewUser3)
-         .check(user,product)(
-           ZIO.succeed(""),
-           ZIO.succeed("")
-         )
-     } yield ()
-
-    kk.unit.provide(layer)
-  }
-}
 
 //type U = Test | User
 

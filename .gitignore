@@ -45,3 +45,8 @@ build/
 
 ### Scala ###
 .bsp/
+.metals/
+.bloop/
+/build.sbt.semanticdb
+/.mcp.json
+/.idea/

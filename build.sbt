@@ -9,6 +9,9 @@ lazy val root = rootProject
     idePackagePrefix := Some("org.bvakulenko.zio.abff"),
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % zioVersion,
-      "org.ow2.asm" % "asm" % "9.11.1"
-    )
+      "org.ow2.asm" % "asm" % "9.11.1",
+      "dev.zio" %% "zio-test" % zioVersion % Test,
+      "dev.zio" %% "zio-test-sbt" % zioVersion % Test
+    ),
+    testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework")
   )

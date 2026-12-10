@@ -45,7 +45,17 @@ class ContextSchema(
       .newInstance(array)
       .asInstanceOf[AnyRef]
 
+  /** Resolves a field name of a rule, as in SQL: `kind.name` always; a bare `name` when only one kind has it. */
   def field(name: String): ContextField =
-    fields.find(_.name == name).getOrElse(
-      throw new NoSuchElementException(name)
-    )
+    fields.find(_.name == name).getOrElse {
+      if name.contains('.') then
+        throw new NoSuchElementException(s"Unknown field '$name'")
+      fields.filter(_.name.endsWith("." + name)) match
+        case List(single) => single
+        case Nil =>
+          throw new NoSuchElementException(s"Unknown field '$name'")
+        case several =>
+          throw new IllegalArgumentException(
+            s"Ambiguous field '$name', qualify it with its kind: ${several.map(_.name).mkString(", ")}"
+          )
+    }

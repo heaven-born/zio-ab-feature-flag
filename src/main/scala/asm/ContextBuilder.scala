@@ -17,7 +17,8 @@ class ContextBuilder:
 
     fields += ContextField(
       name = name,
-      getterName = s"get$$$name",
+      // '.' (as in the qualified name `user.name`) is not allowed in JVM method names
+      getterName = s"get$$${name.replace('.', '$')}",
       attributeType = attributeType,
       index = index
     )

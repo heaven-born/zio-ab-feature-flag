@@ -14,42 +14,130 @@ trait ContextSchemas[F[_]]:
 
 trait FeatureSchemaOf[F[_], A, G<:A]:
   def schema: ContextSchema
-  def create(gate: G)(using FeatureAttributes[G,?]): AnyRef
+  def create(gate: G): AnyRef
 
+/** Context of a feature whose type is a plain type or a union member: field `kind.name` comes from G's attribute `name`. */
+final class SingleFeatureSchemaOf[F[_], A, G <: A](
+  val schema: ContextSchema,
+  attributes: FeatureAttributes[G, ?]
+) extends FeatureSchemaOf[F, A, G]:
+
+  private val getters: List[(String, G => Any)] =
+    schema.fields.map { field =>
+      val name = field.name.stripPrefix(attributes.kind + ".")
+      field.name -> attributes.fields.getOrElse(
+        name,
+        throw new IllegalStateException(s"${attributes.kind} attributes have no field $name")
+      ).function
+    }
+
+  def create(gate: G): AnyRef =
+    schema.create(getters.map((name, get) => name -> get(gate))*)
+
+/** Context of a feature whose type is a tuple: field `kind.name` is read from the element of that kind. */
+final class TupleFeatureSchemaOf[F[_], A, G <: A](
+  val schema: ContextSchema,
+  elementAttributes: List[FeatureAttributes[?, ?]]
+) extends FeatureSchemaOf[F, A, G]:
+
+  private val byName: Map[String, scala.Product => Any] =
+    elementAttributes.zipWithIndex.flatMap { (attributes, index) =>
+      attributes.fields.map { (name, call) =>
+        val get = call.function.asInstanceOf[Any => Any]
+        FeatureAttributes.qualified(attributes.kind, name) ->
+          ((tuple: scala.Product) => get(tuple.productElement(index)))
+      }
+    }.toMap
+
+  private val getters: List[(String, scala.Product => Any)] =
+    schema.fields.map { field =>
+      field.name -> byName.getOrElse(
+        field.name,
+        throw new IllegalStateException(s"No tuple element provides field ${field.name}")
+      )
+    }
+
+  def create(gate: G): AnyRef =
+    gate match
+      case tuple: scala.Product =>
+        schema.create(getters.map((name, get) => name -> get(tuple))*)
+      case other =>
+        throw new IllegalArgumentException(s"Expected a tuple, got: $other")
 
 
 object ContextSchemaBuilder:
 
+  /** Context of one type, or of a union of types of one kind: the attributes common to all of them, as `kind.name`. */
   def build(attributes: List[FeatureAttributes[?,?]]): ContextSchema =
+
+    require(attributes.nonEmpty, "No attributes to build a context from")
+
+    val kinds = attributes.map(_.kind).distinct
+    if kinds.size > 1 then
+      throw new RuntimeException(s"Union members have different attribute kinds: ${kinds.mkString(", ")}")
+    val kind = kinds.head
 
     val commonNames =
       attributes
         .map(_.fields.keySet)
-        .reduceOption(_ intersect _)
-        .getOrElse(Set.empty)
+        .reduce(_ intersect _)
 
-    val differentTypes = commonNames.filter { name =>
-      attributes.map(_.fields(name).tpe).distinct.size > 1
+    if attributes.size > 1 && commonNames.isEmpty then
+      throw new RuntimeException(s"Union members of kind '$kind' have no common attributes")
+
+    val differentTypes = commonNames.toList.sorted.flatMap { name =>
+      val types = attributes.map(_.fields(name).tpe.runtimeClass.getSimpleName).distinct
+      Option.when(types.size > 1)(s"$kind.$name: ${types.mkString(" vs ")}")
     }
 
-    //TODO: add type names
     if differentTypes.nonEmpty then
       throw new RuntimeException(
-        s"Attribute can't have different types: ${differentTypes.mkString(", ")}"
+        s"Union members declare common attributes with different types: ${differentTypes.mkString("; ")}"
       )
 
     val builder = ContextBuilder()
 
-    commonNames.foreach { name =>
-      val field = attributes.head.fields(name)
+    // keep the declaration order of the first member
+    attributes.head.fields.foreach { (name, call) =>
+      if commonNames.contains(name) then
+        builder.addField(FeatureAttributes.qualified(kind, name), call.tpe)
+    }
 
-      builder.addField(name, field.tpe)
+    builder.build()
+
+  /** Tuple context: all fields of all elements, each qualified by its element's kind (`user.name`). */
+  def buildTuple(elements: List[FeatureAttributes[?,?]]): ContextSchema =
+
+    val clashing =
+      elements
+        .groupBy(_.kind)
+        .collect { case (kind, sharing) if sharing.size > 1 => kind }
+
+    if clashing.nonEmpty then
+      throw new RuntimeException(
+        s"Tuple elements share attribute kinds: ${clashing.mkString(", ")}"
+      )
+
+    val builder = ContextBuilder()
+
+    elements.foreach { attributes =>
+      attributes.fields.foreach { (name, call) =>
+        builder.addField(FeatureAttributes.qualified(attributes.kind, name), call.tpe)
+      }
     }
 
     builder.build()
 
 
 object ContextSchemas:
+
+  def schemaOf[F[_]](schemas: ContextSchemas[F], caseName: String): ContextSchema =
+    schemas.all
+      .find(_.name == caseName)
+      .map(_.schema)
+      .getOrElse {
+        throw new IllegalStateException(s"Schema not found: $caseName")
+      }
 
   inline def derived[F[_]]: ContextSchemas[F] =
     ${ derivedImpl[F] }
@@ -85,19 +173,29 @@ object ContextSchemas:
             )
 
         argument.asType match
-          case '[a] =>
+          case '[a] if argument <:< TypeRepr.of[Tuple] =>
 
-            val attributes =
-              Expr.summon[AllAttributes[a]].getOrElse {
-                report.errorAndAbort(
-                  s"Missing AllAttributes[${argument.show}]"
-                )
-              }
+            val elements = MacroTypes.tupleElements(argument).getOrElse {
+              report.errorAndAbort(s"Cannot read tuple elements of ${argument.show}")
+            }
+
+            val attributes = MacroTypes.tupleAttributes(elements)
 
             '{
               FeatureSchema[F, a](
                 ${Expr(child.name)},
-                ContextSchemaBuilder.build($attributes.values)
+                ContextSchemaBuilder.buildTuple($attributes)
+              ): FeatureSchema[F, ?]
+            }
+
+          case '[a] =>
+
+            val attributes = MacroTypes.unionAttributes(argument)
+
+            '{
+              FeatureSchema[F, a](
+                ${Expr(child.name)},
+                ContextSchemaBuilder.build($attributes)
               ): FeatureSchema[F, ?]
             }
       }
@@ -153,26 +251,32 @@ object FeatureSchemaOf:
         )
       }
 
-    '{
-      new FeatureSchemaOf[F, A ,G]:
+    val schema = '{ ContextSchemas.schemaOf($schemas, $caseName) }
 
-        val schema: ContextSchema =
-          $schemas.all
-            .find(_.name == $caseName)
-            .map(_.schema)
-            .getOrElse {
-              throw new IllegalStateException(
-                s"Schema not found: ${$caseName}"
+    if target <:< TypeRepr.of[Tuple] then
+      val elements = MacroTypes.tupleElements(target).getOrElse {
+        report.errorAndAbort(s"Cannot read tuple elements of ${target.show}")
+      }
+      val attributes = MacroTypes.tupleAttributes(elements)
+      '{ TupleFeatureSchemaOf[F, A, G]($schema, $attributes) }
+    else
+      val attributes =
+        Expr.summon[FeatureAttributes[G, ?]].getOrElse {
+          val gate = TypeRepr.of[G].dealias
+          def short(t: TypeRepr): String = t.show(using Printer.TypeReprShortCode)
+          def members(t: TypeRepr): List[TypeRepr] = t.dealias match
+            case OrType(left, right) => members(left) ++ members(right)
+            case other               => List(other)
+          gate match
+            case OrType(_, _) =>
+              report.errorAndAbort(
+                s"""check needs a value of one concrete type, but got a value of the union type ${short(gate)}.
+                   |Attributes are declared per type, so narrow the value first (e.g. with a match) to one of: ${members(gate).map(short).mkString(", ")}""".stripMargin
               )
-            }
-
-
-        def create(gate: G)(using fa: FeatureAttributes[G,?]): AnyRef = {
-          //TODO: performance improvement is needed here. We should avoid the lookup.
-          val values = schema.fields.map { field =>
-            val call = fa.fields(field.name)
-            field.name -> call.function(gate)
-          }
-          schema.create(values *)
+            case _ =>
+              report.errorAndAbort(
+                s"""Missing given FeatureAttributes[${short(gate)}, ?].
+                   |Declare one, e.g.: given FeatureAttributes[${short(gate)}, "kind"] = FeatureAttributes("field" -> Call(_.field))""".stripMargin
+              )
         }
-    }
+      '{ SingleFeatureSchemaOf[F, A, G]($schema, $attributes) }

@@ -67,7 +67,10 @@ object ExpressionParser:
         val start = i
         i += 1
 
-        while i < input.length && isIdentifierPart(input(i)) do
+        // qualified names: user.name
+        while i < input.length &&
+          (isIdentifierPart(input(i)) ||
+            (input(i) == '.' && i + 1 < input.length && isIdentifierStart(input(i + 1)))) do
           i += 1
 
         result += Token(input.substring(start, i))
