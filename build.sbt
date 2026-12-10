@@ -30,7 +30,7 @@ lazy val rulesValidator = (project in file("scala-rules-validator"))
     zioTest
   )
 
-/** Client side: typed features, `check`, contexts and compiled rules. Checks rules with scala-rules-validator. */
+/** Client side: typed features and variations, `variation`, contexts and compiled flags. Checks rules with scala-rules-validator. */
 lazy val zioSdk = (project in file("scala-zio-sdk"))
   .dependsOn(rulesValidator)
   .settings(

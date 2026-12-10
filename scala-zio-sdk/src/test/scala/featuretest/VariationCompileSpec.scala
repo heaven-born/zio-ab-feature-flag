@@ -1,53 +1,50 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Call, ContextKind, FeatureService}
+import org.bvakulenko.zio.abff.{Call, ContextKind, EvaluationDetail, FeatureService}
 import org.bvakulenko.zio.abff.schema.{FeatureFamily, FeatureSchemas}
 import ShopFeatures.*
 import ShopFixtures.*
 
-import zio.{UIO, ZIO}
+import zio.ZIO
 import zio.test.{Spec, ZIOSpecDefault, assertZIO, suite, test, typeCheck}
 import zio.test.Assertion.{containsString, isLeft, isRight}
 
-/** Which `check` calls compile. Every snippet is only type-checked, never run. */
-object CheckCompileSpec extends ZIOSpecDefault:
+/** Which `variation` calls compile. Every snippet is only type-checked, never run. */
+object VariationCompileSpec extends ZIOSpecDefault:
 
   val feature: FeatureService[ShopFeatures, RequestContext] = service()
 
-  // ZIO.succeed inside a typeCheck snippet does not get its `Unsafe ?=>` lambda inserted, so effects come from here
-  val one: UIO[Int] = ZIO.succeed(1)
-  val two: UIO[Int] = ZIO.succeed(2)
-  val text: UIO[String] = ZIO.succeed("2")
+  val offers: FeatureService[OfferFeatures, RequestContext] = null
 
-  def spec: Spec[Any, Nothing] = suite("check compiles")(
+  def spec: Spec[Any, Nothing] = suite("variation compiles")(
     suite("single type: Checkout over Account")(
       test("accepts an Account") {
-        assertZIO(typeCheck("""feature(Checkout).check(adult)(ZIO.unit, ZIO.unit)"""))(isRight)
+        assertZIO(typeCheck("""feature(Checkout).variation(adult)"""))(isRight)
       },
       test("rejects another type") {
-        assertZIO(typeCheck("""feature(Checkout).check(germanShop)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Checkout).variation(germanShop)"""))(isLeft)
       },
       test("rejects a tuple that contains the type") {
-        assertZIO(typeCheck("""feature(Checkout).check(adult, bigCart)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Checkout).variation(adult, bigCart)"""))(isLeft)
       }
     ),
     suite("union: Payments over Account | GuestAccount")(
       test("accepts each member") {
         assertZIO(typeCheck("""
-          feature(Payments).check(adult)(ZIO.unit, ZIO.unit)
-          feature(Payments).check(germanGuest)(ZIO.unit, ZIO.unit)
+          feature(Payments).variation(adult)
+          feature(Payments).variation(germanGuest)
         """))(isRight)
       },
       test("rejects a type outside the union, even with a common attribute name") {
-        assertZIO(typeCheck("""feature(Payments).check(germanShop)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Payments).variation(germanShop)"""))(isLeft)
       },
       test("rejects the members together, as a tuple") {
-        assertZIO(typeCheck("""feature(Payments).check(adult, germanGuest)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Payments).variation(adult, germanGuest)"""))(isLeft)
       },
       test("rejects a value typed as the whole union, telling to narrow it") {
         assertZIO(typeCheck("""
           val payer: Account | GuestAccount = adult
-          feature(Payments).check(payer)(ZIO.unit, ZIO.unit)
+          feature(Payments).variation(payer)
         """))(
           isLeft(
             containsString("got a value of the union type Account | GuestAccount") &&
@@ -58,47 +55,47 @@ object CheckCompileSpec extends ZIOSpecDefault:
     ),
     suite("tuple: Upsell over (Account, Cart)")(
       test("accepts the elements as arguments") {
-        assertZIO(typeCheck("""feature(Upsell).check(adult, bigCart)(ZIO.unit, ZIO.unit)"""))(isRight)
+        assertZIO(typeCheck("""feature(Upsell).variation(adult, bigCart)"""))(isRight)
       },
       test("accepts a tuple value") {
         assertZIO(typeCheck("""
           val pair: (Account, Cart) = (adult, bigCart)
-          feature(Upsell).check(pair)(ZIO.unit, ZIO.unit)
+          feature(Upsell).variation(pair)
         """))(isRight)
       },
       test("rejects the elements in the wrong order") {
-        assertZIO(typeCheck("""feature(Upsell).check(bigCart, adult)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Upsell).variation(bigCart, adult)"""))(isLeft)
       },
       test("rejects a missing element") {
-        assertZIO(typeCheck("""feature(Upsell).check(adult)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Upsell).variation(adult)"""))(isLeft)
       },
       test("rejects an extra element") {
-        assertZIO(typeCheck("""feature(Upsell).check(adult, bigCart, iphone)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Upsell).variation(adult, bigCart, iphone)"""))(isLeft)
       },
       test("rejects a wrong element type") {
-        assertZIO(typeCheck("""feature(Upsell).check(adult, germanShop)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Upsell).variation(adult, germanShop)"""))(isLeft)
       }
     ),
     suite("tuple of three: Mobile over (Account, Device, Cart)")(
       test("accepts all three") {
-        assertZIO(typeCheck("""feature(Mobile).check(adult, iphone, bigCart)(ZIO.unit, ZIO.unit)"""))(isRight)
+        assertZIO(typeCheck("""feature(Mobile).variation(adult, iphone, bigCart)"""))(isRight)
       },
       test("rejects a prefix of the tuple") {
-        assertZIO(typeCheck("""feature(Mobile).check(adult, iphone)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(Mobile).variation(adult, iphone)"""))(isLeft)
       }
     ),
     suite("feature")(
       test("several features over one type compile") {
-        assertZIO(typeCheck("""feature(CheckoutV2).check(adult)(ZIO.unit, ZIO.unit)"""))(isRight)
+        assertZIO(typeCheck("""feature(CheckoutV2).variation(adult)"""))(isRight)
       },
       test("of another feature family is rejected by the service") {
-        assertZIO(typeCheck("""feature(OtherFeatures.Banner).check(adult)(ZIO.unit, ZIO.unit)"""))(isLeft)
+        assertZIO(typeCheck("""feature(OtherFeatures.Banner).variation(adult)"""))(isLeft)
       },
       test("over a union of different kinds does not compile") {
         assertZIO(typeCheck("""
           given FeatureFamily[MixedKindFeatures] = FeatureFamily.derived
           val mixed: FeatureService[MixedKindFeatures, RequestContext] = null
-          mixed(MixedKindFeatures.AccountOrMerchant).check(adult)(ZIO.unit, ZIO.unit)
+          mixed(MixedKindFeatures.AccountOrMerchant).variation(adult)
         """))(
           isLeft(
             containsString("Union members have different attribute kinds") &&
@@ -110,21 +107,21 @@ object CheckCompileSpec extends ZIOSpecDefault:
       test("over a type without ContextKind is reported by name") {
         assertZIO(typeCheck("""
           val coupons: FeatureService[CouponFeatures, RequestContext] = null
-          coupons(CouponFeatures.ByCoupon).check(coupon)(ZIO.unit, ZIO.unit)
+          coupons(CouponFeatures.ByCoupon).variation(coupon)
         """))(isLeft(containsString("Missing given ContextKind[Coupon, ?]")))
       },
       test("over a tuple whose elements share a KIND does not compile") {
         assertZIO(typeCheck("""
           given FeatureFamily[SameKindFeatures] = FeatureFamily.derived
           val pairs: FeatureService[SameKindFeatures, RequestContext] = null
-          pairs(SameKindFeatures.Pair).check(adult, teen)(ZIO.unit, ZIO.unit)
+          pairs(SameKindFeatures.Pair).variation(adult, teen)
         """))(isLeft(containsString("same attribute kind \"account\"")))
       },
       test("over a tuple with an element without ContextKind does not compile") {
         assertZIO(typeCheck("""
           given FeatureFamily[MissingAttributesFeatures] = FeatureFamily.derived
           val withCoupon: FeatureService[MissingAttributesFeatures, RequestContext] = null
-          withCoupon(MissingAttributesFeatures.WithCoupon).check(adult, coupon)(ZIO.unit, ZIO.unit)
+          withCoupon(MissingAttributesFeatures.WithCoupon).variation(adult, coupon)
         """))(isLeft(containsString("Missing given ContextKind[")))
       }
     ),
@@ -132,7 +129,7 @@ object CheckCompileSpec extends ZIOSpecDefault:
       test("a ContextKind given outside the companion does not compile, even of the same kind") {
         assertZIO(typeCheck("""
           given ContextKind[Account, "account"] = ContextKind[Account, "account"]("id" -> Call(_.id))
-          feature(Checkout).check(adult)(ZIO.unit, ZIO.unit)
+          feature(Checkout).variation(adult)
         """))(
           isLeft(
             containsString("ContextKind of Account must be given in the companion object of Account") &&
@@ -143,13 +140,13 @@ object CheckCompileSpec extends ZIOSpecDefault:
       test("a ContextKind of another kind given outside the companion does not compile") {
         assertZIO(typeCheck("""
           given ContextKind[Cart, "basket"] = ContextKind[Cart, "basket"]("total" -> Call(_.total))
-          feature(Upsell).check(adult, bigCart)(ZIO.unit, ZIO.unit)
+          feature(Upsell).variation(adult, bigCart)
         """))(isLeft(containsString("ContextKind of Cart must be given in the companion object of Cart")))
       },
       test("two ContextKinds for one type do not compile") {
         assertZIO(typeCheck("""
           val twoKinds: FeatureService[TwoKindsFeatures, RequestContext] = null
-          twoKinds(TwoKindsFeatures.ByTwoKinds).check(TwoKinds("x"))(ZIO.unit, ZIO.unit)
+          twoKinds(TwoKindsFeatures.ByTwoKinds).variation(TwoKinds("x"))
         """))(isLeft(containsString("Several givens ContextKind[TwoKinds, ...]: a type is a context of exactly one kind")))
       },
       test("the ambient context's ContextKind also has to be in its companion") {
@@ -162,7 +159,7 @@ object CheckCompileSpec extends ZIOSpecDefault:
         assertZIO(typeCheck("""new ContextKind[Account, "user"]("account", Map.empty)"""))(isLeft)
       },
       test("a subtype is accepted and read as the feature's type, whatever its own ContextKind") {
-        assertZIO(typeCheck("""feature(Staff).check(ann)(ZIO.unit, ZIO.unit)"""))(isRight)
+        assertZIO(typeCheck("""feature(Staff).variation(ann)"""))(isRight)
       }
     ),
     suite("ambient context C")(
@@ -195,26 +192,28 @@ object CheckCompileSpec extends ZIOSpecDefault:
       }
     ),
     suite("result type")(
-      test("requires the ambient context C in the environment") {
+      test("is the variation type of the feature, with the ambient context C in the environment") {
         assertZIO(typeCheck("""
-          val effect: ZIO[RequestContext, Nothing, Int] = feature(Checkout).check(adult)(one, two)
+          val enabled: ZIO[RequestContext, Nothing, Boolean] = feature(Checkout).variation(adult)
+          val layout: ZIO[RequestContext, Nothing, String] = offers(OfferFeatures.Layout).variation(adult)
+          val max: ZIO[RequestContext, Nothing, Int] = offers(OfferFeatures.MaxItems).variation(adult, bigCart)
+          val discount: ZIO[RequestContext, Nothing, Double] = offers(OfferFeatures.Discount).variation(germanGuest)
+          val promo: ZIO[RequestContext, Nothing, PromoBanner] = offers(OfferFeatures.Promo).variation(adult)
+          val detail: ZIO[RequestContext, Nothing, EvaluationDetail[String]] = offers(OfferFeatures.Layout).variationDetail(adult)
         """))(isRight)
       },
-      test("keeps the environment of the branches next to C") {
-        assertZIO(typeCheck("""
-          val withCart: ZIO[Cart, Nothing, Int] = ZIO.serviceWith[Cart](_.items)
-          val effect: ZIO[Cart & RequestContext, Nothing, Int] = feature(Checkout).check(adult)(withCart, withCart)
-        """))(isRight)
+      test("is not another type") {
+        assertZIO(typeCheck("""val layout: ZIO[RequestContext, Nothing, Int] = offers(OfferFeatures.Layout).variation(adult)"""))(isLeft)
       },
       test("does not drop C from the environment") {
-        assertZIO(typeCheck("""
-          val effect: ZIO[Any, Nothing, Int] = feature(Checkout).check(adult)(one, two)
-        """))(isLeft)
-      },
-      test("control and treatment must have the same result type") {
-        assertZIO(typeCheck("""
-          val effect: ZIO[RequestContext, Nothing, Int] = feature(Checkout).check(adult)(one, text)
-        """))(isLeft)
+        assertZIO(typeCheck("""val enabled: ZIO[Any, Nothing, Boolean] = feature(Checkout).variation(adult)"""))(isLeft)
+      }
+    ),
+    suite("feature family")(
+      test("needs a VariationType for each variation type") {
+        assertZIO(typeCheck("""FeatureFamily.derived[NoCodecFeatures]"""))(
+          isLeft(containsString("Feature Plain: no VariationType[NoCodec] for its variations"))
+        )
       }
     )
   )

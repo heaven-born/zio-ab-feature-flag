@@ -1,27 +1,25 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{FeatureDescription, FieldDescriptor}
+import org.bvakulenko.zio.abff.{ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, VariationDescription}
+import zio.json.ast.Json
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
 import ShopFixtures.*
 
-import zio.{Ref, ZIO, ZLayer}
+import zio.{ZIO, ZLayer}
 import zio.json.DecoderOps
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 
-/** Rules come as text (as from a server), are checked against the feature's context and decide the branch of `check`.
-  * Current rule: some rule of the feature case matches -> control, otherwise treatment.
+/** Rules come as text (as from a server), are checked against the feature's context and choose the variation.
+  * The shop features are Boolean: a flag of the fixtures serves true when one of its rules matches, else false.
   * Context fields are named `kind.name`; a rule may drop the kind when only one kind has that name (as in SQL).
   * Every context also has the fields of the ambient context RequestContext (kind "request"). */
-object CheckSpec extends ZIOSpecDefault:
+object VariationSpec extends ZIOSpecDefault:
 
-  private val control = ZIO.succeed("control")
-  private val treatment = ZIO.succeed("treatment")
-
-  private def rejected(feature: ShopFeatures[?], text: String): String =
+  private def rejected(feature: ShopFeatures[?, ?], text: String): String =
     rule(feature, text).fold(identity, _ => "the rule was accepted")
 
-  def spec: Spec[Any, Any] = suite("check")(
+  def spec: Spec[Any, Any] = suite("variation")(
     suite("single type: Checkout over Account")(
       test("the context has the attributes of the type and of the ambient context, qualified by KIND") {
         assertTrue(
@@ -36,20 +34,20 @@ object CheckSpec extends ZIOSpecDefault:
       test("rules see every attribute of the value") {
         val feature = service(Checkout -> """age >= 18 and country in ["DE", "AT"]""")
         for
-          matching  <- feature(Checkout).check(adult)(control, treatment)
-          tooYoung  <- feature(Checkout).check(teen)(control, treatment)
-          elsewhere <- feature(Checkout).check(french)(control, treatment)
-        yield assertTrue(matching == "control", tooYoung == "treatment", elsewhere == "treatment")
+          matching  <- feature(Checkout).variation(adult)
+          tooYoung  <- feature(Checkout).variation(teen)
+          elsewhere <- feature(Checkout).variation(french)
+        yield assertTrue(matching == true, tooYoung == false, elsewhere == false)
       },
       test("a field can be named with or without its kind") {
         val qualified = service(Checkout -> "account.age >= 18")
         val bare = service(Checkout -> "age >= 18")
         for
-          q1 <- qualified(Checkout).check(adult)(control, treatment)
-          q2 <- qualified(Checkout).check(teen)(control, treatment)
-          b1 <- bare(Checkout).check(adult)(control, treatment)
-          b2 <- bare(Checkout).check(teen)(control, treatment)
-        yield assertTrue(q1 == "control", q2 == "treatment", b1 == q1, b2 == q2)
+          q1 <- qualified(Checkout).variation(adult)
+          q2 <- qualified(Checkout).variation(teen)
+          b1 <- bare(Checkout).variation(adult)
+          b2 <- bare(Checkout).variation(teen)
+        yield assertTrue(q1 == true, q2 == false, b1 == q1, b2 == q2)
       }
     ),
     suite("union: Payments over Account | GuestAccount")(
@@ -61,18 +59,18 @@ object CheckSpec extends ZIOSpecDefault:
       test("one rule applies to a value of either member") {
         val feature = service(Payments -> """country = "DE"""")
         for
-          account    <- feature(Payments).check(adult)(control, treatment)
-          guest      <- feature(Payments).check(germanGuest)(control, treatment)
-          otherAcc   <- feature(Payments).check(french)(control, treatment)
-          otherGuest <- feature(Payments).check(frenchGuest)(control, treatment)
-        yield assertTrue(account == "control", guest == "control", otherAcc == "treatment", otherGuest == "treatment")
+          account    <- feature(Payments).variation(adult)
+          guest      <- feature(Payments).variation(germanGuest)
+          otherAcc   <- feature(Payments).variation(french)
+          otherGuest <- feature(Payments).variation(frenchGuest)
+        yield assertTrue(account == true, guest == true, otherAcc == false, otherGuest == false)
       },
       test("the common KIND qualifies the fields for every member") {
         val feature = service(Payments -> """account.country = "DE"""")
         for
-          account <- feature(Payments).check(adult)(control, treatment)
-          guest   <- feature(Payments).check(germanGuest)(control, treatment)
-        yield assertTrue(account == "control", guest == "control")
+          account <- feature(Payments).variation(adult)
+          guest   <- feature(Payments).variation(germanGuest)
+        yield assertTrue(account == true, guest == true)
       },
       test("a rule on an attribute that only one member has is rejected") {
         assertTrue(
@@ -97,32 +95,32 @@ object CheckSpec extends ZIOSpecDefault:
       test("a rule can combine attributes of different elements") {
         val feature = service(Upsell -> "account.age >= 18 and cart.total > 100.0")
         for
-          both     <- feature(Upsell).check(adult, bigCart)(control, treatment)
-          tooYoung <- feature(Upsell).check(teen, bigCart)(control, treatment)
-          tooSmall <- feature(Upsell).check(adult, smallCart)(control, treatment)
-        yield assertTrue(both == "control", tooYoung == "treatment", tooSmall == "treatment")
+          both     <- feature(Upsell).variation(adult, bigCart)
+          tooYoung <- feature(Upsell).variation(teen, bigCart)
+          tooSmall <- feature(Upsell).variation(adult, smallCart)
+        yield assertTrue(both == true, tooYoung == false, tooSmall == false)
       },
       test("names that only one element has can drop the kind; an int literal fits a double field") {
         val feature = service(Upsell -> "age >= 18 and total > 100")
         for
-          both     <- feature(Upsell).check(adult, bigCart)(control, treatment)
-          tooSmall <- feature(Upsell).check(adult, smallCart)(control, treatment)
-        yield assertTrue(both == "control", tooSmall == "treatment")
+          both     <- feature(Upsell).variation(adult, bigCart)
+          tooSmall <- feature(Upsell).variation(adult, smallCart)
+        yield assertTrue(both == true, tooSmall == false)
       },
       test("a tuple value works like separate arguments") {
         val feature = service(Upsell -> "cart.total > 100.0")
         val pair: (Account, Cart) = (adult, bigCart)
-        feature(Upsell).check(pair)(control, treatment).map(r => assertTrue(r == "control"))
+        feature(Upsell).variation(pair).map(r => assertTrue(r == true))
       }
     ),
     suite("tuple with a shared attribute name: CrossBorder over (Account, Merchant)")(
       test("each qualified name reads its own element") {
         val feature = service(CrossBorder -> """account.country = "DE" and merchant.country = "FR"""")
         for
-          deToFr <- feature(CrossBorder).check(adult, frenchShop)(control, treatment)
-          frToDe <- feature(CrossBorder).check(french, germanShop)(control, treatment)
-          deToDe <- feature(CrossBorder).check(adult, germanShop)(control, treatment)
-        yield assertTrue(deToFr == "control", frToDe == "treatment", deToDe == "treatment")
+          deToFr <- feature(CrossBorder).variation(adult, frenchShop)
+          frToDe <- feature(CrossBorder).variation(french, germanShop)
+          deToDe <- feature(CrossBorder).variation(adult, germanShop)
+        yield assertTrue(deToFr == true, frToDe == false, deToDe == false)
       },
       test("the shared name without a kind is rejected as ambiguous") {
         assertTrue(
@@ -133,20 +131,20 @@ object CheckSpec extends ZIOSpecDefault:
       test("a name only one element has still works without a kind") {
         val feature = service(CrossBorder -> "rating > 4.0")
         for
-          good <- feature(CrossBorder).check(adult, germanShop)(control, treatment)
-          bad  <- feature(CrossBorder).check(adult, frenchShop)(control, treatment)
-        yield assertTrue(good == "control", bad == "treatment")
+          good <- feature(CrossBorder).variation(adult, germanShop)
+          bad  <- feature(CrossBorder).variation(adult, frenchShop)
+        yield assertTrue(good == true, bad == false)
       }
     ),
     suite("tuple of three: Mobile over (Account, Device, Cart)")(
       test("a rule can use all three elements") {
         val feature = service(Mobile -> """device.os = "ios" and (account.country != "FR" and cart.items >= 2)""")
         for
-          all3       <- feature(Mobile).check(adult, iphone, bigCart)(control, treatment)
-          otherOs    <- feature(Mobile).check(adult, android, bigCart)(control, treatment)
-          fromFrance <- feature(Mobile).check(french, iphone, bigCart)(control, treatment)
-          fewItems   <- feature(Mobile).check(adult, iphone, smallCart)(control, treatment)
-        yield assertTrue(all3 == "control", otherOs == "treatment", fromFrance == "treatment", fewItems == "treatment")
+          all3       <- feature(Mobile).variation(adult, iphone, bigCart)
+          otherOs    <- feature(Mobile).variation(adult, android, bigCart)
+          fromFrance <- feature(Mobile).variation(french, iphone, bigCart)
+          fewItems   <- feature(Mobile).variation(adult, iphone, smallCart)
+        yield assertTrue(all3 == true, otherOs == false, fromFrance == false, fewItems == false)
       }
     ),
     suite("subtype: Staff over the trait Person")(
@@ -156,9 +154,9 @@ object CheckSpec extends ZIOSpecDefault:
       test("a subtype with a ContextKind of its own is read with the trait's ContextKind") {
         val feature = service(Staff -> """person.name = "ann"""")
         for
-          employee <- feature(Staff).check(ann)(control, treatment)
-          other    <- feature(Staff).check(Employee("bob", "ops"))(control, treatment)
-        yield assertTrue(employee == "control", other == "treatment")
+          employee <- feature(Staff).variation(ann)
+          other    <- feature(Staff).variation(Employee("bob", "ops"))
+        yield assertTrue(employee == true, other == false)
       },
       test("the subtype's own attributes are not part of the context") {
         assertTrue(rejected(Staff, """team = "ops"""") == "Unknown field 'team'")
@@ -168,9 +166,9 @@ object CheckSpec extends ZIOSpecDefault:
       test("each feature has its own rules") {
         val feature = service(Checkout -> "age >= 18", CheckoutV2 -> "age >= 40")
         for
-          v1 <- feature(Checkout).check(adult)(control, treatment)
-          v2 <- feature(CheckoutV2).check(adult)(control, treatment)
-        yield assertTrue(v1 == "control", v2 == "treatment")
+          v1 <- feature(Checkout).variation(adult)
+          v2 <- feature(CheckoutV2).variation(adult)
+        yield assertTrue(v1 == true, v2 == false)
       }
     ),
     suite("one type per attribute of a kind, in all features")(
@@ -193,19 +191,19 @@ object CheckSpec extends ZIOSpecDefault:
     suite("ambient context: RequestContext")(
       test("rules see its attributes, taken from the environment") {
         val feature = service(Checkout -> """region = "eu" and age >= 18""")
-        val checked = feature(Checkout).check(adult)(control, treatment)
+        val checked = feature(Checkout).variation(adult)
         for
           inEu <- checked.provideLayer(ZLayer.succeed(eu))
           inUs <- checked.provideLayer(ZLayer.succeed(us))
-        yield assertTrue(inEu == "control", inUs == "treatment")
+        yield assertTrue(inEu == true, inUs == false)
       },
       test("its fields are qualified by its kind in every feature, tuples included") {
         val feature = service(Upsell -> """request.region = "us" and cart.items >= 2""")
-        val checked = feature(Upsell).check(adult, bigCart)(control, treatment)
+        val checked = feature(Upsell).variation(adult, bigCart)
         for
           inEu <- checked.provideLayer(ZLayer.succeed(eu))
           inUs <- checked.provideLayer(ZLayer.succeed(us))
-        yield assertTrue(inEu == "treatment", inUs == "control")
+        yield assertTrue(inEu == false, inUs == true)
       }
     ),
     suite("rule checking")(
@@ -257,58 +255,106 @@ object CheckSpec extends ZIOSpecDefault:
       }
     ),
     suite("rules")(
-      test("without rules -> treatment") {
-        service()(Checkout).check(adult)(control, treatment).map(r => assertTrue(r == "treatment"))
+      test("without a flag the feature serves its default") {
+        service()(Checkout).variationDetail(adult).map { detail =>
+          assertTrue(detail == EvaluationDetail(false, None, EvaluationReason.Error(ErrorKind.FlagNotFound)))
+        }
       },
       test("any one of several rules is enough") {
         val feature = service(Checkout -> """country = "FR"""", Checkout -> "age >= 18")
         for
-          firstOnly  <- feature(Checkout).check(Account("x", "FR", 10))(control, treatment)
-          secondOnly <- feature(Checkout).check(adult)(control, treatment)
-          neither    <- feature(Checkout).check(teen)(control, treatment)
-        yield assertTrue(firstOnly == "control", secondOnly == "control", neither == "treatment")
+          firstOnly  <- feature(Checkout).variation(Account("x", "FR", 10))
+          secondOnly <- feature(Checkout).variation(adult)
+          neither    <- feature(Checkout).variation(teen)
+        yield assertTrue(firstOnly == true, secondOnly == true, neither == false)
       },
       test("or inside one rule works like several rules") {
         val feature = service(Checkout -> """(country = "FR") or (age >= 18)""")
         for
-          firstOnly <- feature(Checkout).check(Account("x", "FR", 10))(control, treatment)
-          neither   <- feature(Checkout).check(teen)(control, treatment)
-        yield assertTrue(firstOnly == "control", neither == "treatment")
+          firstOnly <- feature(Checkout).variation(Account("x", "FR", 10))
+          neither   <- feature(Checkout).variation(teen)
+        yield assertTrue(firstOnly == true, neither == false)
       },
       test("only the rules of the checked feature case are used") {
         // Checkout and Payments both see `country`, but the rule belongs to Payments only
         val feature = service(Payments -> """country = "DE"""")
         for
-          checkout <- feature(Checkout).check(adult)(control, treatment)
-          payments <- feature(Payments).check(adult)(control, treatment)
-        yield assertTrue(checkout == "treatment", payments == "control")
+          checkout <- feature(Checkout).variation(adult)
+          payments <- feature(Payments).variation(adult)
+        yield assertTrue(checkout == false, payments == true)
       }
     ),
-    suite("branches")(
-      test("only the chosen branch runs") {
-        val feature = service(Checkout -> "age >= 18")
+    suite("flags")(
+      test("serve variations of every type, by rule") {
+        val offers = offerService(
+          flag("Layout", List(Json.Str("list"), Json.Str("grid")), FlagRule("age >= 18", 1)),
+          flag("MaxItems", List(Json.Num(10), Json.Num(25)), FlagRule("cart.total > 100", 1)),
+          flag("Discount", List(Json.Num(0), Json.Num(0.15)), FlagRule("""country = "DE"""", 1)),
+          flag("Promo", List(promoJson("none", 0), promoJson("spring", 20)), FlagRule("age >= 18", 1))
+        )
         for
-          ran <- Ref.make(List.empty[String])
-          chosen <- feature(Checkout).check(adult)(
-                      ran.update(_ :+ "control").as("control"),
-                      ran.update(_ :+ "treatment").as("treatment")
-                    )
-          branches <- ran.get
-        yield assertTrue(chosen == "control", branches == List("control"))
+          layout   <- offers(OfferFeatures.Layout).variation(adult)
+          max      <- offers(OfferFeatures.MaxItems).variation(adult, bigCart)
+          discount <- offers(OfferFeatures.Discount).variation(germanGuest)
+          promo    <- offers(OfferFeatures.Promo).variation(adult)
+        yield assertTrue(layout == "grid", max == 25, discount == 0.15, promo == PromoBanner("spring", 20))
       },
-      test("a failure of the chosen branch is returned as is") {
-        val feature = service(Checkout -> "age >= 18")
-        feature(Checkout)
-          .check(adult)(ZIO.fail("boom"), ZIO.succeed(1))
-          .flip
-          .map(error => assertTrue(error == "boom"))
+      test("the first matching rule wins; without a match, the fallthrough") {
+        val offers = offerService(
+          flag("Layout", List(Json.Str("list"), Json.Str("grid"), Json.Str("cards")),
+            FlagRule("""country = "FR"""", 2), FlagRule("age >= 18", 1))
+        )
+        for
+          french <- offers(OfferFeatures.Layout).variationDetail(french)
+          adult  <- offers(OfferFeatures.Layout).variationDetail(adult)
+          teen   <- offers(OfferFeatures.Layout).variationDetail(teen)
+        yield assertTrue(
+          french == EvaluationDetail("cards", Some(2), EvaluationReason.RuleMatch(0)),
+          adult == EvaluationDetail("grid", Some(1), EvaluationReason.RuleMatch(1)),
+          teen == EvaluationDetail("list", Some(0), EvaluationReason.Fallthrough)
+        )
       },
-      test("the branches get the environment they need, next to C") {
-        val feature = service(Checkout -> "age >= 18")
-        feature(Checkout)
-          .check(adult)(ZIO.serviceWith[Cart](_.items), ZIO.succeed(0))
-          .provideSome[RequestContext](ZLayer.succeed(bigCart))
-          .map(items => assertTrue(items == 5))
+      test("an off flag serves its off variation, whatever the rules") {
+        val offers = offerService(
+          flag("Layout", List(Json.Str("list"), Json.Str("grid")), FlagRule("age >= 18", 1))
+            .copy(on = false, offVariation = 1, fallthrough = 0)
+        )
+        offers(OfferFeatures.Layout).variationDetail(teen).map { detail =>
+          assertTrue(detail == EvaluationDetail("grid", Some(1), EvaluationReason.Off))
+        }
+      },
+      test("a failing evaluation serves the default, with the error as the reason") {
+        val offers = offerService(flag("Layout", List(Json.Str("list"), Json.Str("grid")), FlagRule("""country = "DE"""", 1)))
+        offers(OfferFeatures.Layout).variationDetail(Account("x", null, 30)).map { detail =>
+          assertTrue(
+            detail.value == "list",
+            detail.variationIndex.isEmpty,
+            detail.reason.isInstanceOf[EvaluationReason.Error]
+          )
+        }
+      },
+      test("a flag that does not fit its feature is rejected with every problem") {
+        val schemas = FeatureSchemas[OfferFeatures, RequestContext]
+        assertTrue(
+          schemas.compileFlag(flag("Layout", List(Json.Str("list"), Json.Bool(true)), FlagRule("age > 1", 3))) ==
+            Left(List("Variation 1 (string): Expected String", "Rule 0: no variation 3 (there are 2)")),
+          schemas.compileFlag(flag("Promo", List(Json.Obj("title" -> Json.Str("x"))))) ==
+            Left(List("Variation 0 (json): .discount(missing)")),
+          schemas.compileFlag(flag("Nope", List(Json.Str("x")))) == Left(List("Unknown feature 'Nope'"))
+        )
+      },
+      test("descriptions tell the variation type and the default") {
+        val promo = FeatureSchemas[OfferFeatures, RequestContext].descriptions.find(_.feature == "Promo")
+        assertTrue(promo.map(_.variation) == Some(VariationDescription("json", promoJson("none", 0))))
       }
     )
   ).provideLayer(requestContext)
+
+  private def flag(feature: String, variations: List[Json], rules: FlagRule*): FlagConfig =
+    FlagConfig(feature, on = true, variations, rules.toList, fallthrough = 0, offVariation = 0)
+
+  private def promoJson(title: String, discount: Int): Json =
+    Json.Obj("title" -> Json.Str(title), "discount" -> Json.Num(discount))
+
+  private def offerService(flags: FlagConfig*) =
+    serviceOf(FeatureSchemas[OfferFeatures, RequestContext], flags*)

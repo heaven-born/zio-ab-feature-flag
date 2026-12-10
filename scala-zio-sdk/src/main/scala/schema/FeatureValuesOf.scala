@@ -5,13 +5,13 @@ import scala.quoted.*
 
 /** Reads the context values of a checked value G of a feature over A, keyed by qualified name (`kind.name`).
   * It may return more values than a union context uses; the extra ones are ignored. */
-trait FeatureValuesOf[F[_], A, G <: A]:
+trait FeatureValuesOf[A, G <: A]:
   def values(gate: G): List[(String, Any)]
 
 /** A plain type or a union member: every attribute of G. */
-final class SingleFeatureValuesOf[F[_], A, G <: A](
+final class SingleFeatureValuesOf[A, G <: A](
   attributes: ContextKind[G, ?]
-) extends FeatureValuesOf[F, A, G]:
+) extends FeatureValuesOf[A, G]:
 
   private val getters: List[(String, G => Any)] =
     attributes.fields.toList.map((name, call) => FieldDescriptor.qualified(attributes.kind, name) -> call.function)
@@ -20,9 +20,9 @@ final class SingleFeatureValuesOf[F[_], A, G <: A](
     getters.map((name, get) => name -> get(gate))
 
 /** A tuple: every attribute of every element, each read from its element. */
-final class TupleFeatureValuesOf[F[_], A, G <: A](
+final class TupleFeatureValuesOf[A, G <: A](
   elementAttributes: List[ContextKind[?, ?]]
-) extends FeatureValuesOf[F, A, G]:
+) extends FeatureValuesOf[A, G]:
 
   private val getters: List[(String, scala.Product => Any)] =
     elementAttributes.zipWithIndex.flatMap { (attributes, index) =>
@@ -43,14 +43,12 @@ final class TupleFeatureValuesOf[F[_], A, G <: A](
 
 object FeatureValuesOf:
 
-  /** How `check` reads a gate G of a feature over A. A is a case type of F (FeatureCaseInfo checked it), and the
+  /** How an evaluation (`variation`) reads a gate G of a feature over A. A is the context type of a feature case (FeatureCaseInfo checked it), and the
     * kinds of A against the ambient context are checked by FeatureSchemas, so only the gate is looked at here. */
-  inline def derived[F[_], A, G <: A]: FeatureValuesOf[F, A, G] =
-    ${ derivedImpl[F, A, G] }
+  inline def derived[A, G <: A]: FeatureValuesOf[A, G] =
+    ${ derivedImpl[A, G] }
 
-  private def derivedImpl[F[_] : Type, A: Type, G <: A : Type](
-                                                 using Quotes
-                                               ): Expr[FeatureValuesOf[F, A, G]] =
+  private def derivedImpl[A: Type, G <: A : Type](using Quotes): Expr[FeatureValuesOf[A, G]] =
 
     import quotes.reflect.*
 
@@ -63,7 +61,7 @@ object FeatureValuesOf:
         report.errorAndAbort(s"Cannot read tuple elements of ${target.show}")
       }
       val attributes = Expr.ofList(elements.map(MacroTypes.contextKind(_)))
-      '{ TupleFeatureValuesOf[F, A, G]($attributes) }
+      '{ TupleFeatureValuesOf[A, G]($attributes) }
     else
       val gate = TypeRepr.of[G].dealias
       val members = MacroTypes.unionMembers(target)
@@ -84,4 +82,4 @@ object FeatureValuesOf:
           )
       val attributes = MacroTypes.contextKind(member)
       // G <: member, so the member's attributes read a G
-      '{ SingleFeatureValuesOf[F, A, G]($attributes.asInstanceOf[ContextKind[G, ?]]) }
+      '{ SingleFeatureValuesOf[A, G]($attributes.asInstanceOf[ContextKind[G, ?]]) }

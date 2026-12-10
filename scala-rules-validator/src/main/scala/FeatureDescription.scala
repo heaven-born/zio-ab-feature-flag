@@ -30,8 +30,9 @@ object FieldDescriptor:
       case _ =>
         Left(s"Invalid field reference '$reference'")
 
-/** Everything a rule of one feature case may use: the feature's own fields and those of the ambient context. */
-final case class FeatureDescription(feature: String, fields: List[FieldDescriptor])
+/** One feature case for a server and UI: its variations, and every field its rules may use
+  * (the feature's own fields and those of the ambient context). */
+final case class FeatureDescription(feature: String, variation: VariationDescription, fields: List[FieldDescriptor])
 
 object FeatureDescription:
   given JsonCodec[FeatureDescription] = DeriveJsonCodec.gen

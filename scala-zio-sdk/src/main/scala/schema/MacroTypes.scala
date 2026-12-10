@@ -113,16 +113,25 @@ private[abff] object MacroTypes:
     Expr.ofList(attributes.map(_._2))
 
   /** The cases of the feature family F: name and type argument (`case Upsell extends F[(Account, Cart)]`). */
-  def featureCases(using q: Quotes)(family: q.reflect.TypeRepr): List[(String, q.reflect.TypeRepr)] =
+  /** The cases of the feature family F: (case symbol, context type, variation type), e.g. for
+    * `case Upsell extends F[(Account, Cart), Boolean](false)`: (Upsell, (Account, Cart), Boolean). */
+  def featureCases(using q: Quotes)(family: q.reflect.TypeRepr): List[(q.reflect.Symbol, q.reflect.TypeRepr, q.reflect.TypeRepr)] =
     import q.reflect.*
     val fSymbol = family.typeSymbol
+    if !(family.appliedTo(List(TypeRepr.of[Any], TypeRepr.of[Any])) <:< TypeRepr.of[Feature[?, ?]]) then
+      report.errorAndAbort(
+        s"""${fSymbol.name} must extend Feature, e.g.:
+           |enum ${fSymbol.name}[T, V](val default: V) extends Feature[T, V]""".stripMargin
+      )
     val cases = fSymbol.children
     if cases.isEmpty then
       report.errorAndAbort(s"${fSymbol.name} has no cases")
     cases.map { child =>
-      child.typeRef.baseType(fSymbol) match
-        case AppliedType(_, List(argument)) => child.name -> argument.dealias
-        case other => report.errorAndAbort(s"Cannot extract type argument from ${other.show}")
+      if !child.isTerm then
+        report.errorAndAbort(s"Feature ${child.name} must be a case without parameters")
+      child.termRef.baseType(fSymbol) match
+        case AppliedType(_, List(context, variation)) => (child, context.dealias, variation.dealias)
+        case other => report.errorAndAbort(s"Cannot extract the type arguments of ${child.name} from ${other.show}")
     }
 
   /** The context types of a case type: the elements of a tuple, or the members of a union (or the type itself). */
@@ -133,20 +142,20 @@ private[abff] object MacroTypes:
     else unionMembers(caseType)
 
   /** Fails compilation if a context of a case of F has the kind of the ambient context C. */
-  inline def ambientKindIsFree[F[_], C]: Unit =
+  inline def ambientKindIsFree[F[_, _], C]: Unit =
     ${ ambientKindIsFreeImpl[F, C] }
 
-  def ambientKindIsFreeImpl[F[_]: Type, C: Type](using Quotes): Expr[Unit] =
+  def ambientKindIsFreeImpl[F[_, _]: Type, C: Type](using Quotes): Expr[Unit] =
     import quotes.reflect.*
     val ambientType = TypeRepr.of[C]
     val ambientKind = kindOf(contextKind(ambientType, " for the ambient context"), ambientType)
     for
-      (feature, caseType) <- featureCases(TypeRepr.of[F])
-      contextType         <- contextTypes(caseType)
+      (feature, caseType, _) <- featureCases(TypeRepr.of[F])
+      contextType            <- contextTypes(caseType)
     do
       if kindOf(contextKind(contextType), contextType) == ambientKind then
         report.errorAndAbort(
-          s"""Feature $feature: ${short(contextType)} has the attribute kind "$ambientKind" of the ambient context ${short(ambientType)}.
+          s"""Feature ${feature.name}: ${short(contextType)} has the attribute kind "$ambientKind" of the ambient context ${short(ambientType)}.
              |A feature's contexts and the ambient context need different kinds.""".stripMargin
         )
     '{ () }

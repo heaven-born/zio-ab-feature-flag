@@ -2,42 +2,87 @@ package org.bvakulenko.zio.abff
 package example
 
 import ShopFeatures.*
+import flag.FlagStoreLive
 import schema.FeatureSchemas
-import storage.{PredicateCacheLive, RulesPredicateLoader}
 
 import zio.{Console, ZIO, ZIOAppDefault, ZLayer}
+import zio.json.DecoderOps
 
 /** Run with: sbt "zioSdkExample/run" */
 object Main extends ZIOAppDefault:
 
   type Features = FeatureService[ShopFeatures, RequestInfo]
 
-  /** Rules as a server would send them: text by feature name. Bare names work when unambiguous. */
-  private val rules: Map[String, List[String]] = Map(
-    "NewCheckout"  -> List("""age >= 18 and country = "DE"""", """platform = "ios""""),
-    "FreeShipping" -> List("total > 100", """customer.country = "DE" and items >= 3 and region = "eu"""")
-  )
+  /** Flags as a server sends them (JSON): variations, rules -> variation, fallthrough and off variation.
+    * Bare field names work when unambiguous; `region` and `platform` come from the ambient context. */
+  private val flagsJson =
+    """[
+      |  { "feature": "NewCheckout", "on": true, "variations": [false, true],
+      |    "rules": [ { "rule": "age >= 18 and country = \"DE\"", "variation": 1 },
+      |               { "rule": "platform = \"ios\"", "variation": 1 } ],
+      |    "fallthrough": 0, "offVariation": 0 },
+      |  { "feature": "CatalogLayout", "on": true, "variations": ["list", "grid", "cards"],
+      |    "rules": [ { "rule": "platform = \"ios\"", "variation": 2 },
+      |               { "rule": "region = \"eu\"", "variation": 1 } ],
+      |    "fallthrough": 0, "offVariation": 0 },
+      |  { "feature": "Shipping", "on": true,
+      |    "variations": [ { "name": "standard", "price": 4.99 }, { "name": "free", "price": 0 } ],
+      |    "rules": [ { "rule": "total > 100", "variation": 1 },
+      |               { "rule": "customer.country = \"DE\" and items >= 3 and region = \"eu\"", "variation": 1 } ],
+      |    "fallthrough": 0, "offVariation": 0 }
+      |]""".stripMargin
 
-  /** Startup: publish the feature metadata, so a server/UI can tell which rules are valid. */
+  private val flags: List[FlagConfig] =
+    flagsJson.fromJson[List[FlagConfig]].fold(error => throw IllegalArgumentException(error), identity)
+
+  /** Startup: publish the feature metadata, so a server/UI can tell which flags are valid. */
   private val publishMetadata: ZIO[FeatureSchemas[ShopFeatures, RequestInfo], Nothing, Unit] =
     ZIO.serviceWithZIO[FeatureSchemas[ShopFeatures, RequestInfo]](schemas =>
       Console.printLine(s"Metadata for the server:\n${schemas.descriptionsJson}").orDie
     )
 
-  /** A piece of business code: one feature by customer, one by customer and order. */
-  private def placeOrder(customer: Customer, order: Order): ZIO[Features & RequestInfo, Nothing, String] =
+  // ---- Business code: each feature's variation decides what the code does ----
+
+  /** NewCheckout (Boolean): which checkout page to render. */
+  private def checkoutPage(customer: Customer): ZIO[Features & RequestInfo, Nothing, String] =
     ZIO.serviceWithZIO[Features] { features =>
-      for
-        page <- features(NewCheckout).check(customer)(
-                  control = ZIO.succeed("new checkout"),
-                  treatment = ZIO.succeed("old checkout")
-                )
-        shipping <- features(FreeShipping).check(customer, order)(
-                      control = ZIO.succeed("free shipping"),
-                      treatment = ZIO.succeed("shipping 4.99")
-                    )
-      yield s"${customer.id}: $page, $shipping"
+      features(NewCheckout).variation(customer).flatMap {
+        case true  => ZIO.succeed("new one-page checkout")
+        case false => ZIO.succeed("classic 3-step checkout")
+      }
     }
+
+  /** CatalogLayout (String): how to render the catalog. The flag's variations are "list", "grid" and "cards";
+    * an unknown one (added on the server before the code knows it) falls back to the list. */
+  private def renderCatalog(customer: Customer, products: List[String]): ZIO[Features & RequestInfo, Nothing, String] =
+    ZIO.serviceWithZIO[Features] { features =>
+      features(CatalogLayout).variationDetail(customer).map { layout =>
+        val page = layout.value match
+          case "grid"  => products.grouped(2).map(_.mkString(" | ")).mkString(" / ")
+          case "cards" => products.map(p => s"[$p]").mkString(" ")
+          case _       => products.mkString(", ")
+        // The reason tells why this variation was served, e.g. for analytics of an experiment
+        s"${layout.value} (${layout.reason}): $page"
+      }
+    }
+
+  /** Shipping (JSON): the offer's price goes into the order total. */
+  private def orderTotal(customer: Customer, order: Order): ZIO[Features & RequestInfo, Nothing, String] =
+    ZIO.serviceWithZIO[Features] { features =>
+      features(Shipping).variation(customer, order).map { offer =>
+        f"${order.total}%.2f + ${offer.name} shipping ${offer.price}%.2f = ${order.total + offer.price}%.2f"
+      }
+    }
+
+  private def placeOrder(customer: Customer, order: Order): ZIO[Features & RequestInfo, Nothing, String] =
+    for
+      checkout <- checkoutPage(customer)
+      catalog  <- renderCatalog(customer, List("shoes", "hat", "bag"))
+      total    <- orderTotal(customer, order)
+    yield s"""${customer.id}:
+             |  checkout: $checkout
+             |  catalog:  $catalog
+             |  total:    $total""".stripMargin
 
   private val program: ZIO[Features & FeatureSchemas[ShopFeatures, RequestInfo], Nothing, Unit] =
     for
@@ -57,7 +102,6 @@ object Main extends ZIOAppDefault:
   def run =
     program.provide(
       FeatureSchemas.layer[ShopFeatures, RequestInfo],
-      RulesPredicateLoader.layer[ShopFeatures, RequestInfo](rules),
-      PredicateCacheLive.layer[ShopFeatures],
+      FlagStoreLive.layer[ShopFeatures, RequestInfo](flags),
       FeatureServiceLive.layer[ShopFeatures, RequestInfo]
     )

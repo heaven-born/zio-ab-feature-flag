@@ -1,60 +1,67 @@
 package org.bvakulenko.zio.abff
 
+import flag.FlagStore
 import schema.{FeatureCaseInfo, FeatureSchemas, FeatureValuesOf}
-import storage.PredicateCache
 
-import zio.{Tag, TagK, ZIO, ZLayer}
+import zio.{Tag, ZIO, ZLayer}
 
-/** Checks features of the family FF (an enum whose cases are features).
+import scala.util.control.NonFatal
+
+/** Evaluates the features of the family FF (an enum of Features).
   * C is the ambient context: a context (with its own ContextKind) taken from the ZIO environment and seen by
-  * the rules of every feature, next to the contexts passed to `check`. */
-trait FeatureService[FF[_], C] {
+  * the rules of every feature, next to the contexts passed to an evaluation. */
+trait FeatureService[FF[T, V] <: Feature[T, V], C] {
 
-  def apply[K <: FF[F], F](v: K)(using info: FeatureCaseInfo[v.type, F]
-  ): FeatureOps[F]
+  def apply[K <: FF[F, V], F, V](v: K)(using info: FeatureCaseInfo[v.type, F, V]): FeatureOps[F, V]
 
-  trait FeatureOps[F]:
+  trait FeatureOps[F, V]:
 
-    /** Runs `control` if a rule of the feature matches the gate (and the ambient context), else `treatment`.
-      * The gate is a value of the feature's type (a member of a union, a subtype) or the whole tuple.
-      * Inline only to derive how to read the gate; the rest is in checkImpl. */
-    inline def check[G <: F, R, E, A](gate: G)(
-      control: ZIO[R, E, A],
-      treatment: ZIO[R, E, A]
-    ): ZIO[R & C, E, A] =
-      checkImpl(gate, FeatureValuesOf.derived[FF, F, G])(control, treatment)
+    /** The variation the flag serves for the gate (and the ambient context); the default if it cannot be evaluated.
+      * The gate is a value of the feature's type (a member of a union, a subtype) or the whole tuple. */
+    inline def variation[G <: F](gate: G): ZIO[C, Nothing, V] =
+      evaluate(gate, FeatureValuesOf.derived[F, G]).map(_.value)
 
-    protected def checkImpl[G <: F, R, E, A](gate: G, valuesOf: FeatureValuesOf[FF, F, G])(
-      control: ZIO[R, E, A],
-      treatment: ZIO[R, E, A]
-    ): ZIO[R & C, E, A]
+    /** `variation` with the index of the variation and the reason it was served. */
+    inline def variationDetail[G <: F](gate: G): ZIO[C, Nothing, EvaluationDetail[V]] =
+      evaluate(gate, FeatureValuesOf.derived[F, G])
+
+    protected def evaluate[G <: F](gate: G, valuesOf: FeatureValuesOf[F, G]): ZIO[C, Nothing, EvaluationDetail[V]]
 
 }
 
-/** Checks features of the family FF against the rules in the PredicateCache, with the ambient context C. */
-final class FeatureServiceLive[FF[_], C: Tag](
+/** Evaluates the features of the family FF with the flags of the FlagStore and the ambient context C. */
+final class FeatureServiceLive[FF[T, V] <: Feature[T, V], C: Tag](
   schemas: FeatureSchemas[FF, C],
-  localStorage: PredicateCache[FF]
+  flags: FlagStore[FF]
 ) extends FeatureService[FF, C] {
 
-  def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
+  def apply[K <: FF[F, V], F, V](v: K)(using info: FeatureCaseInfo[v.type, F, V]): FeatureOps[F, V] =
+    new FeatureOps[F, V] {
 
-    //TODO: add experiment info to the control and treatment ZIOs
-    protected def checkImpl[G <: F, R, E, A](gate: G, valuesOf: FeatureValuesOf[FF, F, G])(
-      control: ZIO[R, E, A],
-      treatment: ZIO[R, E, A]
-    ): ZIO[R & C, E, A] =
-      ZIO.serviceWithZIO[C] { ambientContext =>
-        val context = schemas.create(info.index, valuesOf.values(gate), ambientContext)
-        val pass = localStorage.predicates[v.type].exists(_.test(context))
-        if (pass) control else treatment
-      }
-
-  }
+      protected def evaluate[G <: F](gate: G, valuesOf: FeatureValuesOf[F, G]): ZIO[C, Nothing, EvaluationDetail[V]] =
+        ZIO.serviceWith[C] { ambientContext =>
+          flags.flag(info.index) match
+            case None =>
+              EvaluationDetail(v.default, None, EvaluationReason.Error(ErrorKind.FlagNotFound))
+            case Some(flag) =>
+              try
+                val (index, reason) = flag.evaluate(schemas.create(info.index, valuesOf.values(gate), ambientContext))
+                EvaluationDetail(flag.variations(index).asInstanceOf[V], Some(index), reason)
+              catch
+                case NonFatal(e) =>
+                  EvaluationDetail(v.default, None, EvaluationReason.Error(ErrorKind.Exception(String.valueOf(e.getMessage))))
+        }
+    }
 
 }
 
 object FeatureServiceLive {
-  def layer[F[_]: TagK, C: Tag]: ZLayer[FeatureSchemas[F, C] & PredicateCache[F], Nothing, FeatureService[F, C]] =
-    ZLayer.fromFunction(FeatureServiceLive[F, C](_, _))
+  def layer[F[T, V] <: Feature[T, V], C: Tag](using
+    Tag[FeatureSchemas[F, C]],
+    Tag[FlagStore[F]],
+    Tag[FeatureService[F, C]]
+  ): ZLayer[FeatureSchemas[F, C] & FlagStore[F], Nothing, FeatureService[F, C]] =
+    ZLayer.fromFunction((schemas: FeatureSchemas[F, C], flags: FlagStore[F]) =>
+      FeatureServiceLive[F, C](schemas, flags): FeatureService[F, C]
+    )
 }

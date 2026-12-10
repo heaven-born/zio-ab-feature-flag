@@ -1,59 +1,65 @@
 package org.bvakulenko.zio.abff
 package schema
+
 import scala.quoted.*
 
-/** One case of the feature family F over A: its name and the parts of its context (without the ambient context). */
-case class FeatureCase[F[_], A](
-                                 name: String,
-                                 parts: List[ContextPart]
-                               )
+/** One case of a feature family: its name, the parts of its context (without the ambient context),
+  * the type of its variations and its default. */
+final case class FeatureCase(
+  name: String,
+  parts: List[ContextPart],
+  variationType: VariationType[Any],
+  default: Any
+):
+  def variation: VariationDescription = VariationDescription(variationType.name, variationType.encode(default))
 
-/** The feature family F (an enum whose cases are features): its cases in order (the order of FeatureCaseInfo.index).
+/** The feature family F (an enum of Features): its cases in order (the order of FeatureCaseInfo.index).
   * Derive it with `given FeatureFamily[MyFeatures] = FeatureFamily.derived`. */
-trait FeatureFamily[F[_]]:
-  def cases: List[FeatureCase[F, ?]]
+trait FeatureFamily[F[_, _]]:
+  def cases: List[FeatureCase]
 
 object FeatureFamily:
 
-  inline def derived[F[_]]: FeatureFamily[F] =
+  inline def derived[F[_, _]]: FeatureFamily[F] =
     ${ derivedImpl[F] }
 
-  private def derivedImpl[F[_]: Type](
-                                       using Quotes
-                                     ): Expr[FeatureFamily[F]] =
-
+  private def derivedImpl[F[_, _]: Type](using Quotes): Expr[FeatureFamily[F]] =
     import quotes.reflect.*
 
-    val entries: List[Expr[FeatureCase[F, ?]]] =
-      MacroTypes.featureCases(TypeRepr.of[F]).map { (name, argument) =>
+    val entries: List[Expr[FeatureCase]] =
+      MacroTypes.featureCases(TypeRepr.of[F]).map { (feature, context, variation) =>
+        val parts: Expr[List[ContextPart]] =
+          if context <:< TypeRepr.of[Tuple] then
+            val attributes = MacroTypes.tupleAttributes(MacroTypes.contextTypes(context))
+            '{ ContextPart.tuple($attributes) }
+          else
+            val attributes = MacroTypes.unionAttributes(context)
+            '{ List(ContextPart.common($attributes)) }
 
-        argument.asType match
-          case '[a] if argument <:< TypeRepr.of[Tuple] =>
-
-            val attributes = MacroTypes.tupleAttributes(MacroTypes.contextTypes(argument))
-
-            '{
-              FeatureCase[F, a](
-                ${Expr(name)},
-                ContextPart.tuple($attributes)
-              ): FeatureCase[F, ?]
+        val variationType = variation.asType match
+          case '[v] =>
+            Expr.summon[VariationType[v]].getOrElse {
+              report.errorAndAbort(
+                s"""Feature ${feature.name}: no VariationType[${MacroTypes.short(variation)}] for its variations.
+                   |Use Boolean, String, Int, Double, or a type with a zio.json JsonCodec (served as JSON).""".stripMargin
+              )
             }
 
-          case '[a] =>
+        val featureValue = Ref(feature).asExprOf[Feature[?, ?]]
 
-            val attributes = MacroTypes.unionAttributes(argument)
-
-            '{
-              FeatureCase[F, a](
-                ${Expr(name)},
-                List(ContextPart.common($attributes))
-              ): FeatureCase[F, ?]
-            }
+        '{
+          FeatureCase(
+            ${ Expr(feature.name) },
+            $parts,
+            $variationType.asInstanceOf[VariationType[Any]],
+            $featureValue.default
+          )
+        }
       }
 
-    val all0 = Expr.ofList(entries)
+    val all = Expr.ofList(entries)
 
     '{
       new FeatureFamily[F]:
-        val cases: List[FeatureCase[F, ?]] = $all0
+        val cases: List[FeatureCase] = $all
     }

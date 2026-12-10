@@ -3,6 +3,8 @@ package example
 
 import schema.FeatureFamily
 
+import zio.json.{DeriveJsonCodec, JsonCodec}
+
 /** A customer: the context of kind "customer". */
 final case class Customer(id: String, country: String, age: Int)
 object Customer:
@@ -28,12 +30,19 @@ object RequestInfo:
     "platform" -> Call(_.platform)
   )
 
-/** The features of the shop: each case says which contexts its `check` takes. */
-enum ShopFeatures[T]:
-  /** A new checkout page, by customer. */
-  case NewCheckout extends ShopFeatures[Customer]
-  /** Free shipping, by customer and order. */
-  case FreeShipping extends ShopFeatures[(Customer, Order)]
+/** A shipping offer: a variation served as JSON (any type with a JsonCodec). */
+final case class ShippingOffer(name: String, price: Double)
+object ShippingOffer:
+  given JsonCodec[ShippingOffer] = DeriveJsonCodec.gen
+
+/** The features of the shop: the contexts each one is evaluated on, the type of its variations and its default. */
+enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
+  /** A new checkout page, by customer: on or off. */
+  case NewCheckout extends ShopFeatures[Customer, Boolean](false)
+  /** The layout of the catalog, by customer. */
+  case CatalogLayout extends ShopFeatures[Customer, String]("list")
+  /** The shipping offer, by customer and order. */
+  case Shipping extends ShopFeatures[(Customer, Order), ShippingOffer](ShippingOffer("standard", 4.99))
 
 object ShopFeatures:
   given FeatureFamily[ShopFeatures] = FeatureFamily.derived

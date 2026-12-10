@@ -13,7 +13,8 @@ object ExprBuilder:
            ): Either[String, Expr] =
     TypeChecker.check(raw, schema.descriptors).map(toExpr(_, schema))
 
-  private def toExpr(rule: CheckedRule, schema: ContextSchema): Expr =
+  /** A rule the TypeChecker has checked against the descriptors of this schema. */
+  def toExpr(rule: CheckedRule, schema: ContextSchema): Expr =
     rule match
       case CheckedRule.And(left, right) => Expr.And(toExpr(left, schema), toExpr(right, schema))
       case CheckedRule.Or(left, right)  => Expr.Or(toExpr(left, schema), toExpr(right, schema))

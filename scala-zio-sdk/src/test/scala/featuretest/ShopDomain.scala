@@ -1,6 +1,7 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{Call, ContextKind}
+import org.bvakulenko.zio.abff.{Call, ContextKind, Feature}
+import zio.json.{DeriveJsonCodec, JsonCodec}
 import org.bvakulenko.zio.abff.schema.FeatureFamily
 
 // A test-only domain, independent of the givens and enums of the main code.
@@ -102,68 +103,89 @@ object ProxyRequest:
   )
 
 /** One case per shape of a feature's context type. */
-enum ShopFeatures[T]:
+enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
   /** A single type. */
-  case Checkout extends ShopFeatures[Account]
+  case Checkout extends ShopFeatures[Account, Boolean](false)
   /** A union: one entity (one KIND) checked in places that see it as different types; only common attributes are visible. */
-  case Payments extends ShopFeatures[Account | GuestAccount]
+  case Payments extends ShopFeatures[Account | GuestAccount, Boolean](false)
   /** A tuple: values of all types at once; attributes are qualified by KIND. */
-  case Upsell extends ShopFeatures[(Account, Cart)]
+  case Upsell extends ShopFeatures[(Account, Cart), Boolean](false)
   /** A tuple whose elements have an attribute of the same name. */
-  case CrossBorder extends ShopFeatures[(Account, Merchant)]
+  case CrossBorder extends ShopFeatures[(Account, Merchant), Boolean](false)
   /** A tuple of three, with a List attribute. */
-  case Mobile extends ShopFeatures[(Account, Device, Cart)]
+  case Mobile extends ShopFeatures[(Account, Device, Cart), Boolean](false)
   /** A second feature over Account: several features may share a type. */
-  case CheckoutV2 extends ShopFeatures[Account]
+  case CheckoutV2 extends ShopFeatures[Account, Boolean](false)
   /** A trait type: subtypes are read as the trait. */
-  case Staff extends ShopFeatures[Person]
+  case Staff extends ShopFeatures[Person, Boolean](false)
 
 object ShopFeatures:
   given FeatureFamily[ShopFeatures] = FeatureFamily.derived
 
 /** A second feature family, to check that a service only takes its own features. */
-enum OtherFeatures[T]:
-  case Banner extends OtherFeatures[Account]
+enum OtherFeatures[T, V](val default: V) extends Feature[T, V]:
+  case Banner extends OtherFeatures[Account, Boolean](false)
 
 // Feature families that are wrong by construction. Their schemas are only derived inside
 // typeCheck snippets, never at the top level.
 
-enum SameKindFeatures[T]:
-  case Pair extends SameKindFeatures[(Account, Account)]
+enum SameKindFeatures[T, V](val default: V) extends Feature[T, V]:
+  case Pair extends SameKindFeatures[(Account, Account), Boolean](false)
 
-enum MixedKindFeatures[T]:
-  case AccountOrMerchant extends MixedKindFeatures[Account | Merchant]
+enum MixedKindFeatures[T, V](val default: V) extends Feature[T, V]:
+  case AccountOrMerchant extends MixedKindFeatures[Account | Merchant, Boolean](false)
 
-enum MissingAttributesFeatures[T]:
-  case WithCoupon extends MissingAttributesFeatures[(Account, Coupon)]
+enum MissingAttributesFeatures[T, V](val default: V) extends Feature[T, V]:
+  case WithCoupon extends MissingAttributesFeatures[(Account, Coupon), Boolean](false)
 
 /** account.age is an int in one feature and a string in another. */
-enum AgeConflictFeatures[T]:
-  case Current extends AgeConflictFeatures[Account]
-  case Legacy extends AgeConflictFeatures[(LegacyAccount, Cart)]
+enum AgeConflictFeatures[T, V](val default: V) extends Feature[T, V]:
+  case Current extends AgeConflictFeatures[Account, Boolean](false)
+  case Legacy extends AgeConflictFeatures[(LegacyAccount, Cart), Boolean](false)
 
 object AgeConflictFeatures:
   given FeatureFamily[AgeConflictFeatures] = FeatureFamily.derived
 
 /** account.age is an int everywhere: the old model converts it. */
-enum ConvertedAgeFeatures[T]:
-  case Current extends ConvertedAgeFeatures[Account]
-  case Converted extends ConvertedAgeFeatures[ConvertedAccount]
+enum ConvertedAgeFeatures[T, V](val default: V) extends Feature[T, V]:
+  case Current extends ConvertedAgeFeatures[Account, Boolean](false)
+  case Converted extends ConvertedAgeFeatures[ConvertedAccount, Boolean](false)
 
 object ConvertedAgeFeatures:
   given FeatureFamily[ConvertedAgeFeatures] = FeatureFamily.derived
 
-enum TwoKindsFeatures[T]:
-  case ByTwoKinds extends TwoKindsFeatures[TwoKinds]
+enum TwoKindsFeatures[T, V](val default: V) extends Feature[T, V]:
+  case ByTwoKinds extends TwoKindsFeatures[TwoKinds, Boolean](false)
 
-enum CouponFeatures[T]:
-  case ByCoupon extends CouponFeatures[Coupon]
+enum CouponFeatures[T, V](val default: V) extends Feature[T, V]:
+  case ByCoupon extends CouponFeatures[Coupon, Boolean](false)
 
 /** Features over a type of the ambient context's kind. */
 /** Only a tuple element has the ambient context's kind. */
-enum TupleProxyFeatures[T]:
-  case WithProxyOnly extends TupleProxyFeatures[(Account, ProxyRequest)]
+enum TupleProxyFeatures[T, V](val default: V) extends Feature[T, V]:
+  case WithProxyOnly extends TupleProxyFeatures[(Account, ProxyRequest), Boolean](false)
 
-enum ProxyFeatures[T]:
-  case ByProxy extends ProxyFeatures[ProxyRequest]
-  case WithProxy extends ProxyFeatures[(Account, ProxyRequest)]
+enum ProxyFeatures[T, V](val default: V) extends Feature[T, V]:
+  case ByProxy extends ProxyFeatures[ProxyRequest, Boolean](false)
+  case WithProxy extends ProxyFeatures[(Account, ProxyRequest), Boolean](false)
+
+/** A variation of JSON type: any type with a JsonCodec. */
+final case class PromoBanner(title: String, discount: Int)
+object PromoBanner:
+  given JsonCodec[PromoBanner] = DeriveJsonCodec.gen
+
+/** Features with variations of every type. */
+enum OfferFeatures[T, V](val default: V) extends Feature[T, V]:
+  case Layout extends OfferFeatures[Account, String]("list")
+  case MaxItems extends OfferFeatures[(Account, Cart), Int](10)
+  case Discount extends OfferFeatures[Account | GuestAccount, Double](0.0)
+  case Promo extends OfferFeatures[Account, PromoBanner](PromoBanner("none", 0))
+
+object OfferFeatures:
+  given FeatureFamily[OfferFeatures] = FeatureFamily.derived
+
+/** A variation type without a VariationType. */
+final case class NoCodec(value: String)
+
+enum NoCodecFeatures[T, V](val default: V) extends Feature[T, V]:
+  case Plain extends NoCodecFeatures[Account, NoCodec](NoCodec("x"))

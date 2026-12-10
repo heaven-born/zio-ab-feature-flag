@@ -1,16 +1,12 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{FeatureService, FeatureServiceLive}
-import org.bvakulenko.zio.abff.schema.FeatureSchemas
-import org.bvakulenko.zio.abff.storage.PredicateCache
+import org.bvakulenko.zio.abff.{Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule}
+import org.bvakulenko.zio.abff.flag.FlagStoreLive
 import org.bvakulenko.zio.abff.predicate.CompiledPredicate
+import org.bvakulenko.zio.abff.schema.FeatureSchemas
 
-import zio.{ULayer, ZLayer}
-
-/** Predicates per feature case index, standing in for the predicate storage. */
-final class StubPredicateCache[F[_]](byCase: Map[Int, List[CompiledPredicate]]) extends PredicateCache[F]:
-  def predicates(featureIndex: Int): List[CompiledPredicate] =
-    byCase.getOrElse(featureIndex, Nil)
+import zio.{Tag, ULayer, ZLayer}
+import zio.json.ast.Json
 
 object ShopFixtures:
 
@@ -39,23 +35,35 @@ object ShopFixtures:
 
   val requestContext: ULayer[RequestContext] = ZLayer.succeed(eu)
 
-  /** The schemas of the shop features, checked with RequestContext as the ambient context. */
+  /** The schemas of the shop features, with RequestContext as the ambient context. */
   val schemas: FeatureSchemas[ShopFeatures, RequestContext] = FeatureSchemas[ShopFeatures, RequestContext]
 
   /** Qualified field name -> type name of a feature case's context. */
-  def fieldsOf(feature: ShopFeatures[?]): Map[String, String] =
+  def fieldsOf(feature: ShopFeatures[?, ?]): Map[String, String] =
     schemas.schema(feature.ordinal).fields.map(f => f.qualifiedName -> f.attributeType.name).toMap
 
   /** A rule as it comes from the server, parsed, checked and compiled for a feature case. */
-  def rule(feature: ShopFeatures[?], text: String): Either[String, CompiledPredicate] =
+  def rule(feature: ShopFeatures[?, ?], text: String): Either[String, CompiledPredicate] =
     schemas.compile(feature.ordinal, text)
 
-  /** A service whose storage holds the given rules. */
-  def service(rules: (ShopFeatures[?], String)*): FeatureService[ShopFeatures, RequestContext] =
-    val compiled =
-      rules
-        .groupMap(_._1) { (feature, text) =>
-          rule(feature, text).fold(error => throw IllegalArgumentException(s"Rule '$text': $error"), identity)
-        }
-        .map((feature, predicates) => feature.ordinal -> predicates.toList)
-    FeatureServiceLive[ShopFeatures, RequestContext](schemas, StubPredicateCache[ShopFeatures](compiled))
+  /** A service over flags, compiled as FlagStoreLive does. */
+  def serviceOf[F[T, V] <: Feature[T, V]](
+    schemas: FeatureSchemas[F, RequestContext],
+    flags: FlagConfig*
+  ): FeatureService[F, RequestContext] =
+    val compiled = flags.map(flag => schemas.compileFlag(flag).fold(e => throw IllegalArgumentException(e.mkString("; ")), identity))
+    FeatureServiceLive[F, RequestContext](schemas, FlagStoreLive[F](compiled.toMap))
+
+  /** A service whose Boolean flags serve true when one of the given rules of the feature matches, else false. */
+  def service(rules: (ShopFeatures[?, ?], String)*): FeatureService[ShopFeatures, RequestContext] =
+    val flags = rules.groupMap(_._1)(_._2).map { (feature, texts) =>
+      FlagConfig(
+        feature = feature.toString,
+        on = true,
+        variations = List(Json.Bool(false), Json.Bool(true)),
+        rules = texts.toList.map(FlagRule(_, 1)),
+        fallthrough = 0,
+        offVariation = 0
+      )
+    }
+    serviceOf(schemas, flags.toSeq*)

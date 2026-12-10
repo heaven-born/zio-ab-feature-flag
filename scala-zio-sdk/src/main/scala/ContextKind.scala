@@ -18,7 +18,7 @@ object Call:
   *
   * A type is a context of exactly one kind: give its ContextKind in the companion object of the type,
   * so that every feature, the ambient context and the server see it the same way. The macros reject
-  * a ContextKind found anywhere else, and two of them for one type. A subtype passed to `check` is read
+  * a ContextKind found anywhere else, and two of them for one type. A subtype passed to `variation` is read
   * with the ContextKind of the feature's type, not with its own.
   * Made only by `ContextKind(...)`, so the kind at run time is always the KIND of the type. */
 final class ContextKind[T, KIND <: String] private (

@@ -2,9 +2,10 @@ package org.bvakulenko.zio.abff
 package schema
 
 import codegen.{ContextSchema, ExprCompiler}
+import flag.CompiledFlag
 import predicate.{CompiledPredicate, ExprBuilder}
 
-import zio.{Tag, TagK, ULayer, ZLayer}
+import zio.{Tag, ULayer, ZLayer}
 import zio.json.EncoderOps
 
 import scala.annotation.publicInBinary
@@ -12,9 +13,9 @@ import scala.util.Try
 
 /** What the rules of every case of the feature family F see, with C as the ambient context:
   * the attributes of the case's contexts (its type, or the elements of its tuple) + those of C.
-  * Rules are compiled against these schemas, `check` creates its context objects with them,
+  * Rules are compiled against these schemas, evaluations create their context objects with them,
   * and their descriptions tell a server which rules are valid. */
-final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: FeatureFamily[F], ambientContext: ContextKind[C, ?]):
+final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: FeatureFamily[F], ambientContext: ContextKind[C, ?]):
 
   private val ambientPart = ContextPart.of(ambientContext)
 
@@ -24,6 +25,8 @@ final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: Featu
   ContextPart.checkOneTypePerAttribute(
     family.cases.map(feature => feature.name -> feature.parts) :+ ("the ambient context" -> List(ambientPart))
   )
+
+  private val cases: Vector[FeatureCase] = family.cases.toVector
 
   private val features: Vector[(String, ContextSchema)] =
     family.cases.toVector.map { feature =>
@@ -37,14 +40,16 @@ final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: Featu
   private val indexByName: Map[String, Int] =
     features.map(_._1).zipWithIndex.toMap
 
-  /** The index (FeatureCaseInfo.index) of a case: index-keyed arrays spare `check` a lookup by name.
-    * Rules come from the server by feature name; map them to the index once, when they are loaded. */
+  /** The index (FeatureCaseInfo.index) of a case: index-keyed arrays spare evaluations a lookup by name.
+    * Flags come from the server by feature name; map them to the index once, when they are loaded. */
   def indexOf(feature: String): Option[Int] = indexByName.get(feature)
 
   def schema(index: Int): ContextSchema = features(index)._2
 
   def descriptions: List[FeatureDescription] =
-    features.toList.map((name, schema) => FeatureDescription(name, schema.descriptors))
+    features.toList.zip(cases).map { case ((name, schema), feature) =>
+      FeatureDescription(name, feature.variation, schema.descriptors)
+    }
 
   def descriptionsJson: String = descriptions.toJsonPretty
 
@@ -56,7 +61,29 @@ final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: Featu
       predicate <- Try(ExprCompiler(schema(index)).compile(typed)).toEither.left.map(_.getMessage)
     yield predicate
 
-  /** The context of a check: the values of the checked value(s) plus those of the ambient context. */
+  /** Checks a flag (as a server sends it) against its feature, decodes its variations and compiles its rules.
+    * Returns the index of the feature case and the compiled flag, or every problem found. */
+  def compileFlag(config: FlagConfig): Either[List[String], (Int, CompiledFlag)] =
+    for
+      index   <- indexOf(config.feature).toRight(List(s"Unknown feature '${config.feature}'"))
+      checked <- FlagChecker.check(config, descriptions(index))
+      variationType = cases(index).variationType
+      decoded = checked.variations.zipWithIndex.map { (json, i) =>
+                  variationType.decode(json).left.map(e => s"Variation $i (${variationType.name}): $e")
+                }
+      variations <- collect(decoded)
+      rules <- collect(checked.rules.zipWithIndex.map { case ((rule, variation), i) =>
+                 Try(ExprCompiler(schema(index)).compile(ExprBuilder.toExpr(rule, schema(index)))).toEither
+                   .left.map(e => s"Rule $i: ${e.getMessage}")
+                   .map(_ -> variation)
+               })
+    yield index -> CompiledFlag(checked.on, variations.toVector, rules.toVector, checked.fallthrough, checked.offVariation)
+
+  private def collect[A](results: List[Either[String, A]]): Either[List[String], List[A]] =
+    val errors = results.collect { case Left(e) => e }
+    if errors.nonEmpty then Left(errors) else Right(results.collect { case Right(a) => a })
+
+  /** The context of an evaluation: the values of the checked value(s) plus those of the ambient context. */
   def create(index: Int, values: List[(String, Any)], context: C): AnyRef =
     val all = (values ++ ambientGetters.map((name, get) => name -> get(context))).toMap
     val target = schema(index)
@@ -72,11 +99,11 @@ final class FeatureSchemas[F[_], C] @publicInBinary private[abff] (family: Featu
 object FeatureSchemas:
 
   /** The schemas of F with the ambient context C, whose ContextKind is the one in C's companion.
-    * Everything `check` relies on is checked here, at compile time or when the schemas are created,
-    * so descriptions published from schemas that were created are valid even for features no code checks yet. */
-  inline def apply[F[_], C](using family: FeatureFamily[F]): FeatureSchemas[F, C] =
+    * Everything an evaluation relies on is checked here, at compile time or when the schemas are created,
+    * so descriptions published from schemas that were created are valid even for features no code evaluates yet. */
+  inline def apply[F[_, _], C](using family: FeatureFamily[F]): FeatureSchemas[F, C] =
     MacroTypes.ambientKindIsFree[F, C]
     new FeatureSchemas(family, ContextKind.of[C])
 
-  inline def layer[F[_]: {TagK, FeatureFamily}, C: Tag]: ULayer[FeatureSchemas[F, C]] =
+  inline def layer[F[_, _]: FeatureFamily, C](using Tag[FeatureSchemas[F, C]]): ULayer[FeatureSchemas[F, C]] =
     ZLayer.succeed(FeatureSchemas[F, C])

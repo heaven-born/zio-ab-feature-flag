@@ -4,14 +4,14 @@ package schema
 import scala.quoted.*
 
 /** The feature case K, of type A: its name and its index in the enum (the index of its rules and schema). */
-final class FeatureCaseInfo[K, A](val name: String, val index: Int)
+final class FeatureCaseInfo[K, A, V](val name: String, val index: Int)
 
 object FeatureCaseInfo:
 
-  inline given derived[K, A]: FeatureCaseInfo[K, A] =
-    ${ derivedImpl[K, A] }
+  inline given derived[K, A, V]: FeatureCaseInfo[K, A, V] =
+    ${ derivedImpl[K, A, V] }
 
-  private def derivedImpl[K: Type, A: Type](using Quotes): Expr[FeatureCaseInfo[K, A]] =
+  private def derivedImpl[K: Type, A: Type, V: Type](using Quotes): Expr[FeatureCaseInfo[K, A, V]] =
     import quotes.reflect.*
 
     val caseType = TypeRepr.of[K]
@@ -27,15 +27,19 @@ object FeatureCaseInfo:
     val base = caseType.baseType(enumSymbol)
 
     base match
-      case AppliedType(_, List(featureType)) =>
+      case AppliedType(_, List(featureType, variationType)) =>
         if !(featureType =:= TypeRepr.of[A]) then
           report.errorAndAbort(
             s"Expected ${featureType.show}, got ${Type.show[A]}"
           )
+        if !(variationType =:= TypeRepr.of[V]) then
+          report.errorAndAbort(
+            s"Expected variations of ${variationType.show}, got ${Type.show[V]}"
+          )
 
       case _ =>
         report.errorAndAbort(
-          s"Expected a single type parameter in ${enumSymbol.name}"
+          s"Expected the type parameters [T, V] in ${enumSymbol.name}"
         )
 
     val cases = enumSymbol.children
@@ -55,4 +59,4 @@ object FeatureCaseInfo:
         s"Cannot find enum case ${caseType.show} in ${enumSymbol.name}"
       )
 
-    '{ FeatureCaseInfo[K, A](${ Expr(caseType.show) }, ${ Expr(index_) }) }
+    '{ FeatureCaseInfo[K, A, V](${ Expr(caseType.show) }, ${ Expr(index_) }) }
