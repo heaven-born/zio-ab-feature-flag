@@ -1,36 +1,39 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.Expr
+import org.bvakulenko.zio.abff.{FeatureDescription, FieldDescriptor}
 import ShopFeatures.*
 import ShopFixtures.*
 
 import zio.{Ref, ZIO, ZLayer}
+import zio.json.DecoderOps
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 
-/** Which branch `check` runs. Current rule: some rule of the feature case matches -> control, otherwise treatment.
-  * Context fields are named `kind.name`; a rule may drop the kind when only one kind has that name (as in SQL). */
+/** Rules come as text (as from a server), are checked against the feature's context and decide the branch of `check`.
+  * Current rule: some rule of the feature case matches -> control, otherwise treatment.
+  * Context fields are named `kind.name`; a rule may drop the kind when only one kind has that name (as in SQL).
+  * Every context also has the fields of the service context RequestContext (kind "request"). */
 object CheckSpec extends ZIOSpecDefault:
 
   private val control = ZIO.succeed("control")
   private val treatment = ZIO.succeed("treatment")
 
-  /** The error message of storing a rule that the feature's schema rejects. */
-  private def compileRule(feature: ShopFeatures[?])(rule: Expr): ZIO[Any, Nothing, String] =
-    ZIO.attempt(service(feature -> rule)).either.map(_.fold(_.getMessage, _ => "the rule was accepted"))
+  private def rejected(feature: ShopFeatures[?], text: String): String =
+    rule(feature, text).fold(identity, _ => "the rule was accepted")
 
   def spec: Spec[Any, Any] = suite("check")(
     suite("single type: Checkout over Account")(
-      test("the context has all attributes of the type, qualified by KIND") {
+      test("the context has the attributes of the type and of the service context, qualified by KIND") {
         assertTrue(
           fieldsOf(Checkout) == Map(
-            "account.id" -> classOf[String],
-            "account.country" -> classOf[String],
-            "account.age" -> classOf[Int]
+            "account.id" -> "string",
+            "account.country" -> "string",
+            "account.age" -> "int",
+            "request.region" -> "string"
           )
         )
       },
       test("rules see every attribute of the value") {
-        val feature = service(Checkout -> and(intAtLeast("age", 18), oneOf("country", "DE", "AT")))
+        val feature = service(Checkout -> """age >= 18 and country in ["DE", "AT"]""")
         for
           matching  <- feature(Checkout).check(adult)(control, treatment)
           tooYoung  <- feature(Checkout).check(teen)(control, treatment)
@@ -38,93 +41,82 @@ object CheckSpec extends ZIOSpecDefault:
         yield assertTrue(matching == "control", tooYoung == "treatment", elsewhere == "treatment")
       },
       test("a field can be named with or without its kind") {
-        val qualified = service(Checkout -> intAtLeast("account.age", 18))
-        val bare = service(Checkout -> intAtLeast("age", 18))
+        val qualified = service(Checkout -> "account.age >= 18")
+        val bare = service(Checkout -> "age >= 18")
         for
           q1 <- qualified(Checkout).check(adult)(control, treatment)
           q2 <- qualified(Checkout).check(teen)(control, treatment)
           b1 <- bare(Checkout).check(adult)(control, treatment)
           b2 <- bare(Checkout).check(teen)(control, treatment)
         yield assertTrue(q1 == "control", q2 == "treatment", b1 == q1, b2 == q2)
-      },
-      test("a rule on an unknown field is rejected") {
-        for
-          bare      <- compileRule(Checkout)(is("rating", "5"))
-          qualified <- compileRule(Checkout)(is("merchant.country", "DE"))
-        yield assertTrue(bare.contains("Unknown field 'rating'"), qualified.contains("Unknown field 'merchant.country'"))
       }
     ),
     suite("union: Payments over Account | GuestAccount")(
       test("the context has only the attributes common to all members, under their common KIND") {
-        assertTrue(fieldsOf(Payments) == Map("account.id" -> classOf[String], "account.country" -> classOf[String]))
+        assertTrue(
+          fieldsOf(Payments) == Map("account.id" -> "string", "account.country" -> "string", "request.region" -> "string")
+        )
       },
       test("one rule applies to a value of either member") {
-        val feature = service(Payments -> is("country", "DE"))
+        val feature = service(Payments -> """country = "DE"""")
         for
           account    <- feature(Payments).check(adult)(control, treatment)
           guest      <- feature(Payments).check(germanGuest)(control, treatment)
           otherAcc   <- feature(Payments).check(french)(control, treatment)
           otherGuest <- feature(Payments).check(frenchGuest)(control, treatment)
-        yield assertTrue(
-          account == "control",
-          guest == "control",
-          otherAcc == "treatment",
-          otherGuest == "treatment"
-        )
+        yield assertTrue(account == "control", guest == "control", otherAcc == "treatment", otherGuest == "treatment")
       },
       test("the common KIND qualifies the fields for every member") {
-        val feature = service(Payments -> is("account.country", "DE"))
+        val feature = service(Payments -> """account.country = "DE"""")
         for
           account <- feature(Payments).check(adult)(control, treatment)
           guest   <- feature(Payments).check(germanGuest)(control, treatment)
         yield assertTrue(account == "control", guest == "control")
       },
       test("a rule on an attribute that only one member has is rejected") {
-        for
-          age     <- compileRule(Payments)(intAtLeast("age", 18))
-          session <- compileRule(Payments)(is("account.sessionId", "s-1"))
-        yield assertTrue(age.contains("Unknown field 'age'"), session.contains("Unknown field 'account.sessionId'"))
+        assertTrue(
+          rejected(Payments, "age >= 18") == "Unknown field 'age'",
+          rejected(Payments, """account.sessionId = "s-1"""") == "Unknown field 'account.sessionId'"
+        )
       }
     ),
     suite("tuple: Upsell over (Account, Cart)")(
       test("the context has the attributes of every element, qualified by KIND") {
         assertTrue(
           fieldsOf(Upsell) == Map(
-            "account.id" -> classOf[String],
-            "account.country" -> classOf[String],
-            "account.age" -> classOf[Int],
-            "cart.total" -> classOf[Double],
-            "cart.items" -> classOf[Int]
+            "account.id" -> "string",
+            "account.country" -> "string",
+            "account.age" -> "int",
+            "cart.total" -> "double",
+            "cart.items" -> "int",
+            "request.region" -> "string"
           )
         )
       },
       test("a rule can combine attributes of different elements") {
-        val feature = service(Upsell -> and(intAtLeast("account.age", 18), doubleAbove("cart.total", 100.0)))
+        val feature = service(Upsell -> "account.age >= 18 and cart.total > 100.0")
         for
           both     <- feature(Upsell).check(adult, bigCart)(control, treatment)
           tooYoung <- feature(Upsell).check(teen, bigCart)(control, treatment)
           tooSmall <- feature(Upsell).check(adult, smallCart)(control, treatment)
         yield assertTrue(both == "control", tooYoung == "treatment", tooSmall == "treatment")
       },
-      test("names that only one element has can drop the kind") {
-        val feature = service(Upsell -> and(intAtLeast("age", 18), doubleAbove("total", 100.0)))
+      test("names that only one element has can drop the kind; an int literal fits a double field") {
+        val feature = service(Upsell -> "age >= 18 and total > 100")
         for
           both     <- feature(Upsell).check(adult, bigCart)(control, treatment)
           tooSmall <- feature(Upsell).check(adult, smallCart)(control, treatment)
         yield assertTrue(both == "control", tooSmall == "treatment")
       },
       test("a tuple value works like separate arguments") {
-        val feature = service(Upsell -> doubleAbove("cart.total", 100.0))
+        val feature = service(Upsell -> "cart.total > 100.0")
         val pair: (Account, Cart) = (adult, bigCart)
         feature(Upsell).check(pair)(control, treatment).map(r => assertTrue(r == "control"))
       }
     ),
     suite("tuple with a shared attribute name: CrossBorder over (Account, Merchant)")(
-      test("the same name stays two fields, one per KIND") {
-        assertTrue(fieldsOf(CrossBorder).keySet.filter(_.endsWith("country")) == Set("account.country", "merchant.country"))
-      },
       test("each qualified name reads its own element") {
-        val feature = service(CrossBorder -> and(is("account.country", "DE"), is("merchant.country", "FR")))
+        val feature = service(CrossBorder -> """account.country = "DE" and merchant.country = "FR"""")
         for
           deToFr <- feature(CrossBorder).check(adult, frenchShop)(control, treatment)
           frToDe <- feature(CrossBorder).check(french, germanShop)(control, treatment)
@@ -132,16 +124,13 @@ object CheckSpec extends ZIOSpecDefault:
         yield assertTrue(deToFr == "control", frToDe == "treatment", deToDe == "treatment")
       },
       test("the shared name without a kind is rejected as ambiguous") {
-        compileRule(CrossBorder)(is("country", "DE")).map { message =>
-          assertTrue(
-            message.contains("Ambiguous field 'country'"),
-            message.contains("account.country"),
-            message.contains("merchant.country")
-          )
-        }
+        assertTrue(
+          rejected(CrossBorder, """country = "DE"""") ==
+            "Ambiguous field 'country', qualify it with its kind: account.country, merchant.country"
+        )
       },
       test("a name only one element has still works without a kind") {
-        val feature = service(CrossBorder -> doubleAbove("rating", 4.0))
+        val feature = service(CrossBorder -> "rating > 4.0")
         for
           good <- feature(CrossBorder).check(adult, germanShop)(control, treatment)
           bad  <- feature(CrossBorder).check(adult, frenchShop)(control, treatment)
@@ -149,13 +138,8 @@ object CheckSpec extends ZIOSpecDefault:
       }
     ),
     suite("tuple of three: Mobile over (Account, Device, Cart)")(
-      test("the context includes List attributes") {
-        assertTrue(fieldsOf(Mobile).get("device.apps").contains(classOf[List[?]]))
-      },
       test("a rule can use all three elements") {
-        val feature = service(
-          Mobile -> and(is("device.os", "ios"), and(isNot("account.country", "FR"), intAtLeast("cart.items", 2)))
-        )
+        val feature = service(Mobile -> """device.os = "ios" and (account.country != "FR" and cart.items >= 2)""")
         for
           all3       <- feature(Mobile).check(adult, iphone, bigCart)(control, treatment)
           otherOs    <- feature(Mobile).check(adult, android, bigCart)(control, treatment)
@@ -164,12 +148,72 @@ object CheckSpec extends ZIOSpecDefault:
         yield assertTrue(all3 == "control", otherOs == "treatment", fromFrance == "treatment", fewItems == "treatment")
       }
     ),
+    suite("service context: RequestContext")(
+      test("rules see its attributes, taken from the environment") {
+        val feature = service(Checkout -> """region = "eu" and age >= 18""")
+        val checked = feature(Checkout).check(adult)(control, treatment)
+        for
+          inEu <- checked.provideLayer(ZLayer.succeed(eu))
+          inUs <- checked.provideLayer(ZLayer.succeed(us))
+        yield assertTrue(inEu == "control", inUs == "treatment")
+      },
+      test("its fields are qualified by its kind in every feature, tuples included") {
+        val feature = service(Upsell -> """request.region = "us" and cart.items >= 2""")
+        val checked = feature(Upsell).check(adult, bigCart)(control, treatment)
+        for
+          inEu <- checked.provideLayer(ZLayer.succeed(eu))
+          inUs <- checked.provideLayer(ZLayer.succeed(us))
+        yield assertTrue(inEu == "treatment", inUs == "control")
+      }
+    ),
+    suite("rule checking")(
+      test("an unknown field is rejected, with or without a kind") {
+        assertTrue(
+          rejected(Checkout, """rating > 4.0""") == "Unknown field 'rating'",
+          rejected(Checkout, """merchant.country = "DE"""") == "Unknown field 'merchant.country'"
+        )
+      },
+      test("a literal of the wrong type is rejected") {
+        assertTrue(
+          rejected(Checkout, """age = "old"""") == "Field account.age (int): Expected Int",
+          rejected(Checkout, """country in ["DE", 1]""") == "Field account.country (string): Expected String"
+        )
+      },
+      test("a list field cannot be compared with a literal") {
+        val message = "Field device.apps (list[string]): a list cannot be compared with a value: lists support no operators"
+        assertTrue(
+          rejected(Mobile, """apps = "wallet"""") == message,
+          rejected(Mobile, """apps > "a"""") == message,
+          rejected(Mobile, """apps in ["wallet"]""") == message
+        )
+      },
+      test("a syntax error is rejected") {
+        assertTrue(rejected(Checkout, "age >") != "the rule was accepted")
+      }
+    ),
+    suite("feature descriptions, for a server or UI to check rules")(
+      test("describe every field of every case, the service context included") {
+        val upsell = contexts.descriptions.find(_.feature == "Upsell")
+        assertTrue(
+          contexts.descriptions.map(_.feature) == ShopFeatures.values.toList.map(_.toString),
+          upsell.map(_.index).contains(Upsell.ordinal),
+          upsell.exists(_.fields.contains(FieldDescriptor("account", "age", "int"))),
+          upsell.exists(_.fields.contains(FieldDescriptor("request", "region", "string"))),
+          contexts.descriptions
+            .find(_.feature == "Mobile")
+            .exists(_.fields.contains(FieldDescriptor("device", "apps", "list[string]")))
+        )
+      },
+      test("round-trip through JSON") {
+        assertTrue(contexts.descriptionsJson.fromJson[List[FeatureDescription]] == Right(contexts.descriptions))
+      }
+    ),
     suite("rules")(
       test("without rules -> treatment") {
         service()(Checkout).check(adult)(control, treatment).map(r => assertTrue(r == "treatment"))
       },
       test("any one of several rules is enough") {
-        val feature = service(Checkout -> is("country", "FR"), Checkout -> intAtLeast("age", 18))
+        val feature = service(Checkout -> """country = "FR"""", Checkout -> "age >= 18")
         for
           firstOnly  <- feature(Checkout).check(Account("x", "FR", 10))(control, treatment)
           secondOnly <- feature(Checkout).check(adult)(control, treatment)
@@ -177,7 +221,7 @@ object CheckSpec extends ZIOSpecDefault:
         yield assertTrue(firstOnly == "control", secondOnly == "control", neither == "treatment")
       },
       test("or inside one rule works like several rules") {
-        val feature = service(Checkout -> or(is("country", "FR"), intAtLeast("age", 18)))
+        val feature = service(Checkout -> """(country = "FR") or (age >= 18)""")
         for
           firstOnly <- feature(Checkout).check(Account("x", "FR", 10))(control, treatment)
           neither   <- feature(Checkout).check(teen)(control, treatment)
@@ -185,7 +229,7 @@ object CheckSpec extends ZIOSpecDefault:
       },
       test("only the rules of the checked feature case are used") {
         // Checkout and Payments both see `country`, but the rule belongs to Payments only
-        val feature = service(Payments -> is("country", "DE"))
+        val feature = service(Payments -> """country = "DE"""")
         for
           checkout <- feature(Checkout).check(adult)(control, treatment)
           payments <- feature(Payments).check(adult)(control, treatment)
@@ -194,7 +238,7 @@ object CheckSpec extends ZIOSpecDefault:
     ),
     suite("branches")(
       test("only the chosen branch runs") {
-        val feature = service(Checkout -> intAtLeast("age", 18))
+        val feature = service(Checkout -> "age >= 18")
         for
           ran <- Ref.make(List.empty[String])
           chosen <- feature(Checkout).check(adult)(
@@ -205,14 +249,14 @@ object CheckSpec extends ZIOSpecDefault:
         yield assertTrue(chosen == "control", branches == List("control"))
       },
       test("a failure of the chosen branch is returned as is") {
-        val feature = service(Checkout -> intAtLeast("age", 18))
+        val feature = service(Checkout -> "age >= 18")
         feature(Checkout)
           .check(adult)(ZIO.fail("boom"), ZIO.succeed(1))
           .flip
           .map(error => assertTrue(error == "boom"))
       },
       test("the branches get the environment they need, next to C") {
-        val feature = service(Checkout -> intAtLeast("age", 18))
+        val feature = service(Checkout -> "age >= 18")
         feature(Checkout)
           .check(adult)(ZIO.serviceWith[Cart](_.items), ZIO.succeed(0))
           .provideSome[RequestContext](ZLayer.succeed(bigCart))

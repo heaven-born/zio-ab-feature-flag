@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff
 
-import `macro`.{ContextSchemas, FeatureCaseInfo, FeatureSchemaOf, TupleIntersection}
+import `macro`.{FeatureCaseInfo, FeatureValuesOf}
 import asm.{CompiledPredicate, ExprCompiler}
 
 import zio.{Ref, Tag, TagK, ULayer, ZIO, ZLayer}
@@ -12,69 +12,46 @@ import scala.util.NotGiven
 
 
 trait AttributeType[A]:
-  def runtimeClass: Class[?]
+  /** The type's name for rule authors: int, double, string, list[...]. */
+  def name: String
+  /** JVM type of the context getter. */
   def asmType: Type
-  def loadOpcode: Int
+  /** Return instruction of the context getter. */
   def returnOpcode: Int
-  def decode(value: Literal): Either[String, A]
+  /** Called by compiled predicates (see ExprCompiler). */
   def compare(left: A, right: A): Int
-  def ordering: Option[Ordering[A]]
 
 object AttributeType:
 
   given AttributeType[Int] with
-    def runtimeClass = classOf[Int]
-    def asmType = Type.INT_TYPE
-    def loadOpcode = Opcodes.ILOAD
-    def returnOpcode = Opcodes.IRETURN
-    def decode(value: Literal) =
-      value match
-        case Literal.IntValue(v) => Right(v)
-        case _ => Left("Expected Int")
-    def compare(a: Int, b: Int) = a.compare(b)
-    def ordering = Some(Ordering.Int)
+    def name = FieldType.IntType
+    def asmType: Type = Type.INT_TYPE
+    def returnOpcode: Int = Opcodes.IRETURN
+    def compare(a: Int, b: Int): Int = a.compare(b)
 
 
   given AttributeType[Double] with
-    def runtimeClass = classOf[Double]
-    def asmType = Type.DOUBLE_TYPE
-    def loadOpcode = Opcodes.DLOAD
-    def returnOpcode = Opcodes.DRETURN
-    def decode(value: Literal) =
-      value match
-        case Literal.IntValue(v)    => Right(v.toDouble)
-        case Literal.DoubleValue(v) => Right(v)
-        case _ => Left("Expected Double")
-    def compare(a: Double, b: Double) = a.compare(b)
-    def ordering: Option[Ordering[Double]] =
-      Some(summon[Ordering[Double]])
+    def name = FieldType.DoubleType
+    def asmType: Type = Type.DOUBLE_TYPE
+    def returnOpcode: Int = Opcodes.DRETURN
+    def compare(a: Double, b: Double): Int = a.compare(b)
 
   given AttributeType[String] with
-    def runtimeClass = classOf[String]
-    def asmType = Type.getType(classOf[String])
-    def loadOpcode = Opcodes.ALOAD
-    def returnOpcode = Opcodes.ARETURN
-    def decode(value: Literal) =
-      value match
-        case Literal.StringValue(v) => Right(v)
-        case _ => Left("Expected String")
-    def compare(a: String, b: String) = a.compareTo(b)
-    def ordering = Some(Ordering.String)
+    def name = FieldType.StringType
+    def asmType: Type = Type.getType(classOf[String])
+    def returnOpcode: Int = Opcodes.ARETURN
+    def compare(a: String, b: String): Int = a.compareTo(b)
 
 
   given [A](using elementType: AttributeType[A] ): AttributeType[List[A]] with
 
-    def runtimeClass = classOf[List[?]]
-    def asmType = Type.getType(classOf[List[?]])
-    def loadOpcode = Opcodes.ALOAD
-    def returnOpcode = Opcodes.ARETURN
-    def decode(value: Literal) =
-      Left("List decoding is not supported here")
-    def compare(a: List[A], b: List[A]) =
+    def name = FieldType.listOf(elementType.name)
+    def asmType: Type = Type.getType(classOf[List[?]])
+    def returnOpcode: Int = Opcodes.ARETURN
+    def compare(a: List[A], b: List[A]): Int =
       throw new UnsupportedOperationException(
         "Lists are not comparable"
       )
-    def ordering = None
 
 trait Call[T,R] {
   def function:T=>R
@@ -112,8 +89,6 @@ object FeatureAttributes {
       val fields: Map[String, Call[T,?]] = attributes.toMap
     }
 
-  /** Full name of a field in a context: `kind.field`. */
-  def qualified(kind: String, field: String): String = s"$kind.$field"
 }
 
 trait FeatureService[T[_],C] {
@@ -130,11 +105,11 @@ trait FeatureService[T[_],C] {
       summonFrom {
         case tuple: (G <:< Tuple) =>
           checkTupleImpl(gate)(control, treatment)(
-            using tuple, FeatureSchemaOf.derived[T, F, F]
+            using tuple, FeatureValuesOf.derived[T, F, F, C]
           )
         case feature: (G <:< F) =>
           checkFeatureImpl(gate)(control, treatment)(
-            using feature, FeatureSchemaOf.derived[T, F, G]
+            using feature, FeatureValuesOf.derived[T, F, G, C]
           )
         case _ =>
           scala.compiletime.error("Context must be either a Tuple or a subtype of F")
@@ -146,7 +121,7 @@ trait FeatureService[T[_],C] {
       treatment: ZIO[R, E, A]
     )(using
       G <:< Tuple,
-      FeatureSchemaOf[T, F, F]
+      FeatureValuesOf[T, F, F]
                                             ): ZIO[R & C, E, A]
 
     protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
@@ -154,7 +129,7 @@ trait FeatureService[T[_],C] {
       treatment: ZIO[R, E, A]
     )(using
       G <:< F,
-      FeatureSchemaOf[T, F, G]
+      FeatureValuesOf[T, F, G]
                                               ): ZIO[R & C, E, A]
     
 }
@@ -196,7 +171,7 @@ trait DataService[F[_]]:
 
 case class DataServiceLive[F[_]]() extends DataService[F]{
   def allPredicates(): Map[Int,List[CompiledPredicate]] = {
-    //summon[FeatureSchemaOf[F]]
+    //summon[FeatureValuesOf[F]]
     /*val compiler = new ExprCompiler(schema)
     val age = TypedField[Int]("age")
     val name = TypedField[String]("name")
@@ -219,51 +194,46 @@ trait ExternalStorage {
 }
 
 
-final class FeatureServiceLive[FF[_],C](localStorage: PredicateCache[FF])(using ContextSchemas[FF], FeatureAttributes[C,?]) extends FeatureService[FF,C] {
+/** Checks features of the family FF; their contexts include the service context C, taken from the environment. */
+final class FeatureServiceLive[FF[_], C: Tag](
+  contexts: FeatureContexts[FF, C],
+  localStorage: PredicateCache[FF]
+) extends FeatureService[FF, C] {
 
   def apply[K <: FF[F], F] (v: K) (using info: FeatureCaseInfo[v.type, F]):FeatureOps[F] = new FeatureOps[F] {
-    //def check[G <: F,R, E, A](gate: G)(control: ZIO[R, E, A], treatment: ZIO[R, E, A])(using  fa: FeatureAttributes[G,?], ss: FeatureSchemaOf[FF,F,G]): ZIO[R & C, E, A] = {
-    //}
 
     protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    )(using ev: G <:< Tuple, ss: FeatureSchemaOf[FF, F, F]): ZIO[R & C, E, A] =
-      // G <: F, so the tuple can be fed to the schema of the whole case type F.
-      choose(ss.create(gate))(control, treatment)
+    )(using ev: G <:< Tuple, valuesOf: FeatureValuesOf[FF, F, F]): ZIO[R & C, E, A] =
+      // G <: F, so the tuple can be read as the whole case type F.
+      choose(valuesOf.values(gate))(control, treatment)
 
 
     protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    )(using ev: G <:< F, ss: FeatureSchemaOf[FF, F, G]): ZIO[R & C, E, A] = {
-
-      //FIXME: add  C (context) to FeatureSchemaOf or something like this.
+    )(using ev: G <:< F, valuesOf: FeatureValuesOf[FF, F, G]): ZIO[R & C, E, A] =
       //TODO: add experiment info to open and closed ZIOs
-      choose(ss.create(gate))(control, treatment) //TODO: performance improvement is needed inside create.
-    }
+      choose(valuesOf.values(gate))(control, treatment) //TODO: performance improvement is needed inside values/create.
 
-    private def choose[R, E, A](context: AnyRef)(
+    private def choose[R, E, A](values: List[(String, Any)])(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    ): ZIO[R & C, E, A] = {
-      val predicates = localStorage.predicates[v.type]
-      val pass = predicates.map(_.test(context)).exists(identity)
-      if (pass) control else treatment
-    }
+    ): ZIO[R & C, E, A] =
+      ZIO.serviceWithZIO[C] { serviceContext =>
+        val context = contexts.create(info.index, values, serviceContext)
+        val pass = localStorage.predicates[v.type].exists(_.test(context))
+        if (pass) control else treatment
+      }
 
   }
-
-
 
 }
 
 object FeatureServiceLive {
-  def layer[F[_]: {TagK, ContextSchemas},C:{Tag}](using FeatureAttributes[C,?]): ZLayer[PredicateCache[F], Nothing, FeatureService[F, C]] = ZLayer.fromZIO( for {
-      cache <- ZIO.service[PredicateCache[F]]
-    } yield FeatureServiceLive[F,C](cache)
-  )
-
+  def layer[F[_]: TagK, C: Tag]: ZLayer[FeatureContexts[F, C] & PredicateCache[F], Nothing, FeatureService[F, C]] =
+    ZLayer.fromFunction(FeatureServiceLive[F, C](_, _))
 }
 
 

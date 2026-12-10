@@ -49,10 +49,17 @@ object Device:
 /** Has no FeatureAttributes at all. */
 final case class Coupon(code: String)
 
-/** The service context C. */
+/** The service context C: its attributes are part of every feature's context. */
 final case class RequestContext(region: String)
 object RequestContext:
   given FeatureAttributes[RequestContext, "request"] = FeatureAttributes[RequestContext, "request"](
+    "region" -> Call(_.region)
+  )
+
+/** Declares the kind "request", the kind of the service context RequestContext. */
+final case class ProxyRequest(region: String)
+object ProxyRequest:
+  given FeatureAttributes[ProxyRequest, "request"] = FeatureAttributes[ProxyRequest, "request"](
     "region" -> Call(_.region)
   )
 
@@ -76,9 +83,6 @@ object ShopFeatures:
 enum OtherFeatures[T]:
   case Banner extends OtherFeatures[Account]
 
-object OtherFeatures:
-  given ContextSchemas[OtherFeatures] = ContextSchemas.derived
-
 // Feature families that are wrong by construction. Their schemas are only derived inside
 // typeCheck snippets, never at the top level.
 
@@ -94,7 +98,7 @@ enum MissingAttributesFeatures[T]:
 enum CouponFeatures[T]:
   case ByCoupon extends CouponFeatures[Coupon]
 
-object CouponFeatures:
-  // Derivation would fail on Coupon; an empty instance lets the check itself be type-checked.
-  given ContextSchemas[CouponFeatures] = new ContextSchemas[CouponFeatures]:
-    def all = Nil
+/** Features over a type of the service context's kind. */
+enum ProxyFeatures[T]:
+  case ByProxy extends ProxyFeatures[ProxyRequest]
+  case WithProxy extends ProxyFeatures[(Account, ProxyRequest)]

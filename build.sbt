@@ -1,17 +1,44 @@
-scalaVersion := "3.10.1"
+ThisBuild / scalaVersion := "3.10.1"
+ThisBuild / organization := "org.bvakulenko"
 
 val zioVersion = "2.1.27"
+val zioJsonVersion = "0.10.0"
 val zioSchemaVersion = "1.9.2"
 
-lazy val root = rootProject
+val zioTest = Seq(
+  libraryDependencies ++= Seq(
+    "dev.zio" %% "zio-test" % zioVersion % Test,
+    "dev.zio" %% "zio-test-sbt" % zioVersion % Test
+  ),
+  testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework")
+)
+
+lazy val root = (project in file("."))
+  .aggregate(rulesValidator, zioSdk)
   .settings(
     name := "zio-ab-feature-flag",
+    publish / skip := true
+  )
+
+/** Server side: the rule language, feature descriptions (JSON) and the rule TypeChecker, to check rules from a UI.
+  * No ZIO runtime, ASM or macros. */
+lazy val rulesValidator = (project in file("scala-rules-validator"))
+  .settings(
+    name := "scala-rules-validator",
+    idePackagePrefix := Some("org.bvakulenko.abff.rules"),
+    libraryDependencies += "dev.zio" %% "zio-json" % zioJsonVersion,
+    zioTest
+  )
+
+/** Client side: typed features, `check`, contexts and compiled rules. Checks rules with scala-rules-validator. */
+lazy val zioSdk = (project in file("scala-zio-sdk"))
+  .dependsOn(rulesValidator)
+  .settings(
+    name := "scala-zio-sdk",
     idePackagePrefix := Some("org.bvakulenko.zio.abff"),
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % zioVersion,
-      "org.ow2.asm" % "asm" % "9.11.1",
-      "dev.zio" %% "zio-test" % zioVersion % Test,
-      "dev.zio" %% "zio-test-sbt" % zioVersion % Test
+      "org.ow2.asm" % "asm" % "9.11.1"
     ),
-    testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework")
+    zioTest
   )

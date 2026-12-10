@@ -360,11 +360,11 @@ class ExprCompiler(schema: ContextSchema):
                             field: TypedField[?]
                           ): ContextField =
 
-    val contextField = schema.field(field.name)
+    val contextField = schema.field(field.qualifiedName)
 
     require(
       contextField.attributeType.asmType == field.attributeType.asmType,
-      s"Attribute type mismatch for field '${field.name}'"
+      s"Attribute type mismatch for field '${field.qualifiedName}'"
     )
 
     contextField

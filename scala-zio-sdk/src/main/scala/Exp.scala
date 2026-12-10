@@ -1,8 +1,5 @@
 package org.bvakulenko.zio.abff
 
-enum CompareOp:
-  case Eq, NotEq, Gt, Gte, Lt, Lte
-
 sealed trait Expr
 
 object Expr:

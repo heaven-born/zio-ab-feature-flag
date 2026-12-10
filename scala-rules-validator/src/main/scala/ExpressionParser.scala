@@ -1,5 +1,6 @@
-package org.bvakulenko.zio.abff
+package org.bvakulenko.abff.rules
 
+/** Parses the text of a rule, e.g. `(age > 18 and name = "John") or country in ["DE", "AT"]`. */
 object ExpressionParser:
 
   //import RawExpr.*

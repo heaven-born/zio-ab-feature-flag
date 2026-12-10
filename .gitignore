@@ -51,3 +51,4 @@ build/
 /.mcp.json
 /.idea/
 /project/project/metals.sbt
+/project/metals.sbt

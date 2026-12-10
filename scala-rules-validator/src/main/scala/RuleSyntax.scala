@@ -1,13 +1,16 @@
-package org.bvakulenko.zio.abff
+package org.bvakulenko.abff.rules
 
+/** Comparison operators of rules. */
+enum CompareOp:
+  case Eq, NotEq, Gt, Gte, Lt, Lte
+
+/** A literal of a rule. */
 enum Literal:
   case IntValue(value: Int)
   case DoubleValue(value: Double)
   case StringValue(value: String)
 
-//enum CompareOpRaw:
- // case Eq, NotEq, Gt, Gte, Lt, Lte
-
+/** A parsed rule, before its fields and literals are checked. */
 sealed trait RawExpr
 
 object RawExpr:

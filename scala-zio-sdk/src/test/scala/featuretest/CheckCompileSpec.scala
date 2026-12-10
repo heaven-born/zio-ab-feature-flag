@@ -125,6 +125,36 @@ object CheckCompileSpec extends ZIOSpecDefault:
         """))(isLeft(containsString("Missing given FeatureAttributes[")))
       }
     ),
+    suite("service context C")(
+      test("needs FeatureAttributes, as its attributes are part of every feature context") {
+        assertZIO(typeCheck("""
+          val withCoupon: FeatureService[ShopFeatures, Coupon] = null
+          withCoupon(Checkout).check(adult)(ZIO.unit, ZIO.unit)
+        """))(isLeft(containsString("Missing given FeatureAttributes[Coupon, ?] for the service context")))
+      },
+      test("a feature type of C's kind does not compile") {
+        assertZIO(typeCheck("""
+          val proxies: FeatureService[ProxyFeatures, RequestContext] = null
+          proxies(ProxyFeatures.ByProxy).check(ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
+        """))(
+          isLeft(
+            containsString("ProxyRequest has the attribute kind \"request\" of the service context RequestContext")
+          )
+        )
+      },
+      test("a tuple element of C's kind does not compile") {
+        assertZIO(typeCheck("""
+          val proxies: FeatureService[ProxyFeatures, RequestContext] = null
+          proxies(ProxyFeatures.WithProxy).check(adult, ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
+        """))(isLeft(containsString("ProxyRequest has the attribute kind \"request\"")))
+      },
+      test("a feature type of C's kind compiles with another service context") {
+        assertZIO(typeCheck("""
+          val proxies: FeatureService[ProxyFeatures, Account] = null
+          proxies(ProxyFeatures.ByProxy).check(ProxyRequest("eu"))(ZIO.unit, ZIO.unit)
+        """))(isRight)
+      }
+    ),
     suite("result type")(
       test("requires the service context C in the environment") {
         assertZIO(typeCheck("""
