@@ -189,7 +189,7 @@ extension [F[_], A](storage: PredicateCache[F])
 
 case class PredicateCacheLive[F[_]](ref : Ref[Map[Int, List[CompiledPredicate]]]) extends PredicateCache [F]{
   def predicates(futureCaseIndex: Int): List[CompiledPredicate] = {
-    ???
+    List()
   }
 }
 
@@ -212,8 +212,8 @@ trait DataService[F[_]]:
 
 case class DataServiceLive[F[_]]() extends DataService[F]{
   def allPredicates(): Map[Int,List[CompiledPredicate]] = {
-    /*FeatureSchemaOf[].
-    val compiler = new ExprCompiler(schema)
+    //summon[FeatureSchemaOf[F]]
+    /*val compiler = new ExprCompiler(schema)
     val age = TypedField[Int]("age")
     val name = TypedField[String]("name")
     List(compiler.compile(
@@ -222,7 +222,7 @@ case class DataServiceLive[F[_]]() extends DataService[F]{
         Expr.Compare(name, CompareOp.Eq, "IT"),
       )
     ))*/
-    ???
+    Map()
   }
 }
 
@@ -244,7 +244,9 @@ final class FeatureServiceLive[FF[_],C](localStorage: PredicateCache[FF])(using 
     protected def checkTupleImpl[G <: F, R, E, A](gate: G)(
       control: ZIO[R, E, A],
       treatment: ZIO[R, E, A]
-    )(using ev: G <:< Tuple, ss: FeatureSchemaOf[FF, F, F] ): ZIO[R & C, E, A] = ???
+    )(using ev: G <:< Tuple, ss: FeatureSchemaOf[FF, F, F] ): ZIO[R & C, E, A] = {
+      ???
+    }
 
 
     protected def checkFeatureImpl[G <: F, R, E, A](gate: G)(
@@ -306,8 +308,8 @@ object MainZio extends ZIOAppDefault {
 
      val kk = for {
        feature <- ZIO.service[FeatureService[Features, DefaultContext]]
-       kk = feature(NewUser)
-         .check(test)(
+       kk = feature(NewUser3)
+         .check(user,product)(
            ZIO.succeed(""),
            ZIO.succeed("")
          )
