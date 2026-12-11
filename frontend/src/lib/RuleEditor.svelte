@@ -90,7 +90,7 @@
     {#if !bare}
       <b>Rule {index + 1}</b>
       <span class="serve-label">Serve</span>
-      <ServeEditor bind:serve={rule} {variations} {fields} {type} />
+      <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} />
     {/if}
     <span class="check {check.state}">
       <!-- In the builder a valid rule needs no mark; problems still show -->{#if check.state === 'ok'}{#if mode !== 'builder'}✓ valid{/if}{:else if check.state === 'checking'}checking…{:else if check.state === 'empty'}add a condition{:else if check.state === 'error'}✕ invalid{/if}
@@ -178,6 +178,10 @@
 
   {#if check.state === 'error'}
     <ul class="field-error">{#each check.errors as e}<li>{e}</li>{/each}</ul>
+  {/if}
+
+  {#if !bare && rule.rollout}
+    <ServeEditor part="rollout" bind:serve={rule} {variations} {fields} {type} />
   {/if}
 
 </div>

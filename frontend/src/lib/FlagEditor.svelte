@@ -139,6 +139,8 @@
     generation++
   }
 
+  const hasTargets = (config) => (config.targets ?? []).some((t) => t.values.length > 0)
+
   function addRule() {
     draft.rules.push({ _key: nextKey++, rule: '', variation: draft.variations.length > 1 ? 1 : 0 })
   }
@@ -275,13 +277,18 @@
           nextKey={() => nextKey++} />
       </section>
     {:else}
-    <section class="card">
-      <h2>Individual targets</h2>
-      <p class="muted">Contexts listed here get their variation, whatever the rules.</p>
+    <!-- Folded when no target is set, as the flag is loaded (or its mode switched): it stays as one leaves it -->
+    <details class="card foldable" open={untrack(() => hasTargets(draft))}>
+      <summary>
+        <div>
+          <h2>Individual targets</h2>
+          <p class="muted">Contexts listed here get their variation, whatever the rules.</p>
+        </div>
+      </summary>
       {#key draft.variations.length}
         <TargetsEditor bind:config={draft} {fields} {type} />
       {/key}
-    </section>
+    </details>
 
     <section class="card">
       <h2>Rules</h2>

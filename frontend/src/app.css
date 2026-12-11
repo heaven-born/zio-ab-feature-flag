@@ -113,6 +113,13 @@ table.fields th, table.fields td { padding: 6px 10px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px; }
 .card > p.muted { margin: 0 0 12px; }
 .card.dimmed { opacity: 0.6; }
+.foldable > summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; }
+.foldable > summary::-webkit-details-marker { display: none; }
+.foldable > summary::before { content: '▸'; color: var(--muted); transition: transform 0.15s; }
+.foldable[open] > summary::before { transform: rotate(90deg); }
+.foldable > summary h2 { margin: 0 0 4px; }
+.foldable > summary p { margin: 0; }
+.foldable[open] > summary { margin-bottom: 12px; }
 .card.danger { border-color: #f1c0c0; }
 
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; }
@@ -129,12 +136,16 @@ table.fields th, table.fields td { padding: 6px 10px; }
 
 .rule { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; background: #fcfcfd; }
 .rule-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-/* What the rule serves, right after its name; a percentage rollout goes on its own line below */
+/* What the rule serves, right after its name (its percentage rollout is below the rule's condition) */
 .rule-head { flex-wrap: wrap; }
+.rule .rollout { max-width: none; }
 .rule-head .serve-label { color: var(--muted); font-weight: 500; margin-left: 4px; }
 .rule-head .serve { display: contents; }
-.rule-head .serve > select { flex: 0 1 auto; width: auto; }
-.rule-head .rollout { order: 10; flex-basis: 100%; }
+.rule-head .serve > .radio { flex: 0 1 auto; }
+.serve > .radio { margin-right: 14px; }
+/* As tall as the list it replaces: switching between one variation and a rollout keeps the line's height */
+.serve .radio > select, .serve .as-select { box-sizing: border-box; height: 33px; }
+.serve .as-select { display: inline-flex; align-items: center; padding: 0; border: 1px solid transparent; }
 .check { font-size: 12px; }
 .check.ok { color: var(--ok); }
 .check.error { color: var(--bad); }
@@ -158,13 +169,15 @@ div.field-error { padding-left: 0; }
 .serve-line { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px; }
 .serve-line .label { width: 40px; color: var(--muted); font-weight: 500; padding-top: 7px; }
 .serve { flex: 1; min-width: 0; }
-.serve > select { max-width: 100%; }
+.serve select { max-width: 100%; }
 .rollout { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: white; max-width: 620px; }
 .weight { display: grid; grid-template-columns: 90px 14px minmax(80px, 200px) minmax(60px, 1fr); gap: 8px; align-items: center; margin-bottom: 6px; }
 .weight input { width: 90px; }
 .weight .variation-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bar { height: 8px; background: #eef0f4; border-radius: 4px; overflow: hidden; }
-.bar > div { height: 100%; background: var(--accent); }
+/* One slider per variation, beside its exact percentage */
+.weight input[type='number'] { transition: background-color 0.4s, border-color 0.4s; }
+.weight.flash input[type='number'] { background: #fff3bf; border-color: #fab005; transition: none; }
+.weight input[type='range'] { width: 100%; padding: 0; border: none; accent-color: var(--accent); }
 .rollout-total { display: flex; gap: 12px; align-items: center; margin: 4px 0 10px; font-size: 13px; }
 .rollout-total .bad { color: var(--bad); font-weight: 500; }
 .rollout-options { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; color: var(--muted); }
@@ -205,6 +218,7 @@ td.name { font-weight: 600; }
 .fields .badge.key { margin-left: 8px; font-family: system-ui, sans-serif; font-size: 11px; vertical-align: 1px; }
 
 .radio { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.radio.disabled { opacity: 0.45; cursor: default; }
 .rule.bare { margin: 0; }
 .bool.enum { background: var(--accent-soft); color: var(--accent); }
 .bool.enum.fallback { box-shadow: inset 0 0 0 1.5px var(--accent); }

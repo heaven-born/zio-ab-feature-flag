@@ -1,11 +1,12 @@
 <script>
   import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel } from './flag.js'
 
-  /** What a rule or the default rule serves: { variation } or { rollout }. */
-  let { serve = $bindable(), variations, fields, type } = $props()
+  /** What a rule or the default rule serves: { variation } or { rollout }.
+    * part: 'choice' (the radios and the variation), 'rollout' (the percentages, when a rollout) or both. */
+  let { serve = $bindable(), variations, fields, type, part = 'both' } = $props()
 
-  const choice = $derived(serve.rollout ? 'rollout' : String(serve.variation ?? 0))
   const key = $derived(keyField(fields))
+  const group = `serve-${nextGroup++}` // the radios of this editor
 
   function evenWeights() {
     const n = variations.length
@@ -13,14 +14,18 @@
     return variations.map((_, i) => ({ variation: i, weight: base + (i === 0 ? TOTAL_WEIGHT - base * n : 0) }))
   }
 
-  function choose(value) {
-    if (value === 'rollout') {
-      serve.rollout = { weights: evenWeights(), experiment: false }
-      delete serve.variation
-    } else {
-      serve.variation = Number(value)
-      delete serve.rollout
-    }
+  function toRollout() {
+    if (serve.rollout) return
+    serve.rollout = { weights: evenWeights(), experiment: false }
+    delete serve.variation
+  }
+
+  /** Back to one variation: the one with the largest share of the rollout. */
+  function toVariation() {
+    if (!serve.rollout) return
+    const top = serve.rollout.weights.reduce((a, b) => (b.weight > a.weight ? b : a), { variation: 0, weight: -1 })
+    serve.variation = top.variation
+    delete serve.rollout
   }
 
   // One variation served is a split of 100% to it
@@ -29,19 +34,39 @@
   )
   const weightOf = (i) => weights.find((w) => w.variation === i)?.weight ?? 0
 
-  /** Rollout-only: the first change of a percentage turns the variation served into a rollout, an experiment. */
-  function ensureRollout() {
-    if (serve.rollout) return
-    serve.rollout = { weights: variations.map((_, i) => ({ variation: i, weight: weightOf(i) })), experiment: true }
-    delete serve.variation
+  const shares = $derived(variations.map((_, i) => weightOf(i)))
+
+  function setShares(next) {
+    serve.rollout.weights = next.map((weight, variation) => ({ variation, weight }))
   }
 
+  /** A share typed in or slid to: the others make up the difference, the next variations first, then the previous ones,
+    * so the shares still add up to 100%. */
   function setWeight(i, percent) {
-    ensureRollout()
-    const weight = Math.max(0, Math.round(Number(percent || 0) * 1000))
-    const weights = serve.rollout.weights.filter((w) => w.variation !== i)
-    weights.push({ variation: i, weight })
-    serve.rollout.weights = weights.sort((a, b) => a.variation - b.variation)
+    const next = [...shares]
+    const wanted = Math.min(TOTAL_WEIGHT, Math.max(0, Math.round(Number(percent || 0) * (TOTAL_WEIGHT / 100))))
+    let delta = wanted - next[i]
+    next[i] = wanted
+    const others = [...next.keys()].filter((j) => j > i).concat([...next.keys()].filter((j) => j < i).reverse())
+    for (const j of others) {
+      if (delta === 0) break
+      const take = delta < 0 ? delta : Math.min(next[j], delta)
+      next[j] -= take
+      delta -= take
+    }
+    // the share set and those that adjusted
+    next.forEach((weight, j) => { if (weight !== shares[j]) flash(j) })
+    setShares(next)
+  }
+
+  // The shares that changed (the one set, the ones that adjusted to keep 100%) light up for a moment
+  // (while sliding, until it stops)
+  let flashing = $state([])
+  const timers = {}
+  function flash(j) {
+    if (!flashing.includes(j)) flashing = [...flashing, j]
+    clearTimeout(timers[j])
+    timers[j] = setTimeout(() => (flashing = flashing.filter((k) => k !== j)), 500)
   }
 
   function setBucketBy(value) {
@@ -55,27 +80,46 @@
   }
 </script>
 
-<div class="serve">
-  <select value={choice} onchange={(e) => choose(e.currentTarget.value)}>
-    {#each variations as _, i}<option value={String(i)}>{variationLabel(variations, i, type)}</option>{/each}
-    <option value="rollout">Percentage rollout…</option>
-  </select>
+<script module>
+  let nextGroup = 0
+</script>
 
-  {#if serve.rollout}
+<!-- A percentage rollout between the variations, or one variation (picked in the list) -->
+<div class="serve">
+  {#if part !== 'rollout'}
+  <!-- A rollout needs two variations to split between -->
+  <label class="radio" class:disabled={variations.length < 2 && !serve.rollout}
+    title={variations.length < 2 ? 'Add a second variation to split between' : ''}>
+    <input type="radio" name={group} checked={!!serve.rollout} onchange={toRollout}
+      disabled={variations.length < 2 && !serve.rollout} />
+    percentage rollout
+  </label>
+  <label class="radio">
+    <input type="radio" name={group} checked={!serve.rollout} onchange={toVariation} />
+    {#if serve.rollout}<span class="as-select">one variation</span>{:else}
+      <select value={serve.variation ?? 0} onchange={(e) => (serve.variation = Number(e.currentTarget.value))}>
+        {#each variations as _, i}<option value={i}>{variationLabel(variations, i, type)}</option>{/each}
+      </select>
+    {/if}
+  </label>
+  {/if}
+
+  {#if part !== 'choice' && serve.rollout}
     {@const total = weights.reduce((sum, w) => sum + w.weight, 0)}
     <div class="rollout">
       {#each variations as _, i}
-        <div class="weight">
-          <input type="number" min="0" max="100" step="0.001" value={weightOf(i) / 1000}
-            oninput={(e) => setWeight(i, e.currentTarget.value)} />
+        <div class="weight" class:flash={flashing.includes(i)}>
+          <input type="number" min="0" max="100" step="0.001" value={weightOf(i) / (TOTAL_WEIGHT / 100)}
+            onchange={(e) => setWeight(i, e.currentTarget.value)} />
           <span class="pct">%</span>
           <span class="variation-name">{variationLabel(variations, i, type)}</span>
-          <div class="bar"><div style="width: {Math.min(100, weightOf(i) / 1000)}%"></div></div>
+          <input type="range" min="0" max="100" step="1" value={weightOf(i) / (TOTAL_WEIGHT / 100)}
+            oninput={(e) => setWeight(i, e.currentTarget.value)} title="{variationLabel(variations, i, type)}: {weightOf(i) / (TOTAL_WEIGHT / 100)}%" />
         </div>
       {/each}
       <div class="rollout-total">
         <span class:bad={total !== TOTAL_WEIGHT}>Total {total / 1000}%{total !== TOTAL_WEIGHT ? ' (must be 100%)' : ''}</span>
-        <button class="link" onclick={() => { ensureRollout(); serve.rollout.weights = evenWeights() }}>split evenly</button>
+        <button class="link" onclick={() => (serve.rollout.weights = evenWeights())}>split evenly</button>
       </div>
       {#if serve.rollout}
       <div class="rollout-options">
