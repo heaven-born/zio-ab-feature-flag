@@ -41,7 +41,10 @@ object FeaturesCli extends ZIOAppDefault:
       val (options, names) = rest.partition(_.startsWith("--"))
       val unknown = options.filterNot(Set("--override", "--prune"))
       if unknown.nonEmpty then ZIO.fail(Usage(s"Unknown options ${unknown.mkString(", ")}: --override, --prune"))
-      else publish(load(manifest), Paths.get(directory), environment, names, options.contains("--override"), options.contains("--prune"))
+      else
+        ZIO.fromEither(EnvironmentName.parse(environment)).mapError(Usage(_)).flatMap(env =>
+          publish(load(manifest), Paths.get(directory), env, names, options.contains("--override"), options.contains("--prune"))
+        )
     case _ =>
       ZIO.fail(Usage(
         """Usage:
@@ -66,7 +69,7 @@ object FeaturesCli extends ZIOAppDefault:
   private def publish(
     declared: ProjectManifest,
     directory: Path,
-    environment: String,
+    environment: EnvironmentName,
     names: List[String],
     overriding: Boolean,
     prune: Boolean

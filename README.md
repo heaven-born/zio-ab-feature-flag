@@ -101,6 +101,10 @@ A **segment** is a named group of contexts of one kind, listed by key. You creat
 on the UI's Segments page, and every flag of the project in that environment can use them. A segment that a flag still uses cannot be
 deleted.
 
+Every rule has an `id`, given by the server when the rule is saved without one (a new rule, or a copy of another).
+It stays while the rule lives, wherever the rule moves, so an experiment's exposures stay with its rule: the SDK sends
+the rule id (or `fallthrough`), and the results show where that rule is now, or that it was deleted.
+
 ## Feature metadata
 
 The server shows a feature in the UI, and checks its flags, against its description: the variation type, the

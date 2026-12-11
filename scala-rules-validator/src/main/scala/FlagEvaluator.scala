@@ -16,7 +16,7 @@ object Evaluation:
   * else the fallthrough. A missing (or null) value matches no condition and falls into the first rollout bucket. */
 object FlagEvaluator:
 
-  def evaluate(feature: String, flag: CheckedFlag, context: Map[String, Json]): Evaluation =
+  def evaluate(feature: FeatureName, flag: CheckedFlag, context: Map[String, Json]): Evaluation =
     def result(variation: Int, reason: String, rule: Option[Int] = None, inExperiment: Boolean = false) =
       Evaluation(variation, flag.variations(variation), reason, rule, inExperiment)
 

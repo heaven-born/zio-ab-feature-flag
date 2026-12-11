@@ -70,7 +70,18 @@ enum ShopFeatures[T, V](val fallback: V) extends Feature[T, V]:
 object ShopFeatures:
   given FeatureFamily[ShopFeatures] = FeatureFamily.derived
 
+/** The metrics of the shop: what experiments on its features are judged by. Measured on customers, so they join the
+  * exposures of experiments that split customers (rollouts bucketing by customer.id). */
+enum ShopMetrics[U, V](using ContextKind[U, ?], MetricValue[V]) extends Metric[U, V]:
+  /** A customer completed a checkout: a conversion. */
+  case CheckoutCompleted extends ShopMetrics[Customer, Unit]
+  /** The total of an order, summed per customer. */
+  case Revenue extends ShopMetrics[Customer, Double]
+
+object ShopMetrics:
+  given MetricFamily[ShopMetrics] = MetricFamily(values.toList)
+
 /** The shop's features, in the project "shop", for the tools: sbt featuresGenerate writes them to features/shop/,
   * featuresPublish publishes them. */
-object ShopManifest extends ProjectManifest("shop"):
+object ShopManifest extends ProjectManifest(ProjectName("shop")):
   def descriptions: List[FeatureDescription] = FeatureSchemas[ShopFeatures, RequestInfo].descriptions

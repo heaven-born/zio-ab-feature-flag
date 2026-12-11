@@ -28,23 +28,26 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
 
   private val cases: Vector[FeatureCase] = family.cases.toVector
 
-  private val features: Vector[(String, ContextSchema)] =
+  private val features: Vector[(FeatureName, ContextSchema)] =
     family.cases.toVector.map { feature =>
       if feature.parts.exists(_.kind == ambientPart.kind) then
         throw new RuntimeException(
           s"Feature ${feature.name} has fields of kind '${ambientPart.kind}', the kind of the ambient context"
         )
-      feature.name -> ContextPart.build(feature.parts :+ ambientPart)
+      FeatureName(feature.name) -> ContextPart.build(feature.parts :+ ambientPart)
     }
 
-  private val indexByName: Map[String, Int] =
+  private val indexByName: Map[FeatureName, Int] =
     features.map(_._1).zipWithIndex.toMap
 
   /** The index (FeatureCaseInfo.index) of a case: index-keyed arrays spare evaluations a lookup by name.
     * Flags come from the server by feature name; map them to the index once, when they are loaded. */
-  def indexOf(feature: String): Option[Int] = indexByName.get(feature)
+  def indexOf(feature: FeatureName): Option[Int] = indexByName.get(feature)
 
   def schema(index: Int): ContextSchema = features(index)._2
+
+  /** The name of the case with this index. */
+  def name(index: Int): FeatureName = features(index)._1
 
   def descriptions: List[FeatureDescription] =
     features.toList.zip(cases).map { case ((name, schema), feature) =>
@@ -85,7 +88,8 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
       checked.offVariation,
       checked.targets.groupBy(_.field).toVector.map { (field, targets) =>
         CompiledTargets(schema(index).field(field.qualifiedName).index, targets.flatMap(t => t.values.map(_ -> t.variation)).toMap)
-      }
+      },
+      config.rules.map(_.id).toVector
     )
 
   private def serve(index: Int, checked: CheckedServe): CompiledServe =
@@ -97,7 +101,8 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
           prefix = Bucketing.prefix(features(index)._1, seed),
           variations = weights.map(_.variation).toArray,
           cumulativeWeights = weights.map(_.weight).scanLeft(0)(_ + _).tail.toArray,
-          experiment = experiment
+          experiment = experiment,
+          unitKind = bucketBy.kind
         )
 
   private def collect[A](results: List[Either[String, A]]): Either[List[String], List[A]] =

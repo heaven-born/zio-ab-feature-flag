@@ -1,9 +1,10 @@
 <script>
   import { onMount } from 'svelte'
-  import { api, featureHash, listHash, parseHash, segmentsHash, subscribe } from './lib/api.js'
+  import { api, featureHash, listHash, metricsHash, parseHash, segmentsHash, subscribe } from './lib/api.js'
   import FeatureList from './lib/FeatureList.svelte'
   import FlagEditor from './lib/FlagEditor.svelte'
   import SegmentList from './lib/SegmentList.svelte'
+  import MetricList from './lib/MetricList.svelte'
 
   const LAST_PROJECT = 'abff.project'
   const LAST_ENV = 'abff.environment'
@@ -143,12 +144,15 @@
     {/key}
   {:else}
     <nav class="tabs">
-      <a href={listHash(project, env)} class:active={route.page !== 'segments'}>Features</a>
+      <a href={listHash(project, env)} class:active={!route.page}>Features</a>
       <a href={segmentsHash(project, env)} class:active={route.page === 'segments'}>Segments</a>
+      <a href={metricsHash(project, env)} class:active={route.page === 'metrics'}>Metrics</a>
     </nav>
     {#key `${project}/${env}/${route.page}`}
       {#if route.page === 'segments'}
         <SegmentList {project} {env} {changes} />
+      {:else if route.page === 'metrics'}
+        <MetricList {project} {env} />
       {:else}
         <FeatureList {project} {env} {changes} />
       {/if}

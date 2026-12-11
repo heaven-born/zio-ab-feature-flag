@@ -44,20 +44,26 @@ export const api = {
     request('POST', `${scope(project, env)}/features/${e(feature)}/evaluate`, { flag, context }),
   segments: (project, env) => request('GET', `${scope(project, env)}/segments`),
   saveSegment: (project, env, segment) => request('PUT', `${scope(project, env)}/segments/${e(segment.name)}`, segment),
-  deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`)
+  deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`),
+  /** The metrics SDKs published, with their events of the last 7 days. */
+  metrics: (project, env) => request('GET', `${scope(project, env)}/metrics`),
+  /** The experiments of a feature, judged by a metric, from `since` (epoch ms; by default, when the flag was saved). */
+  results: (project, env, feature, metric, since) =>
+    request('GET', `${scope(project, env)}/features/${e(feature)}/results?metric=${e(metric)}${since == null ? '' : `&since=${since}`}`)
 }
 
 /** Routes: #/{project}/{env} lists the features of a project in an environment, #/{project}/{env}/feature/{name}
-  * edits one, #/{project}/{env}/segments lists the segments. */
+  * edits one, #/{project}/{env}/segments lists the segments, #/{project}/{env}/metrics the metrics. */
 export const listHash = (project, env) => `#/${e(project)}/${e(env)}`
 export const segmentsHash = (project, env) => `#/${e(project)}/${e(env)}/segments`
+export const metricsHash = (project, env) => `#/${e(project)}/${e(env)}/metrics`
 export const featureHash = (project, env, feature) => `#/${e(project)}/${e(env)}/feature/${e(feature)}`
 
 export function parseHash(hash) {
   const parts = hash.replace(/^#\/?/, '').split('/').filter((p) => p !== '').map(decodeURIComponent)
   const [project = null, env = null] = parts
   if (parts.length === 4 && parts[2] === 'feature') return { project, env, name: parts[3] }
-  if (parts.length === 3 && parts[2] === 'segments') return { project, env, page: 'segments' }
+  if (parts.length === 3 && ['segments', 'metrics'].includes(parts[2])) return { project, env, page: parts[2] }
   return { project, env }
 }
 

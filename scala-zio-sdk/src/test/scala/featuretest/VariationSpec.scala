@@ -1,5 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import org.bvakulenko.zio.abff.FeatureName
 import org.bvakulenko.zio.abff.{ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, WeightedVariation}
 import zio.json.ast.Json
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
@@ -52,14 +53,14 @@ object VariationSpec extends ZIOSpecDefault:
     ),
     suite("key attribute")(
       test("is an ordinary attribute, marked as the key in the descriptions") {
-        val checkout = schemas.descriptions.find(_.feature == "Checkout").toList.flatMap(_.fields)
+        val checkout = schemas.descriptions.find(_.feature == FeatureName("Checkout")).toList.flatMap(_.fields)
         assertTrue(
           checkout.filter(_.key) == List(FieldDescriptor("account", "id", "string", key = true)),
           fieldsOf(Checkout).get("account.id").contains("string")
         )
       },
       test("of a union, when every member marks the same attribute") {
-        val payments = schemas.descriptions.find(_.feature == "Payments").toList.flatMap(_.fields)
+        val payments = schemas.descriptions.find(_.feature == FeatureName("Payments")).toList.flatMap(_.fields)
         assertTrue(payments.filter(_.key).map(_.qualifiedName) == List("account.id"))
       },
       test("a union whose members mark different attributes is rejected") {
@@ -259,13 +260,13 @@ object VariationSpec extends ZIOSpecDefault:
     ),
     suite("feature descriptions, for a server or UI to check rules")(
       test("describe every field of every case, the ambient context included") {
-        val upsell = schemas.descriptions.find(_.feature == "Upsell")
+        val upsell = schemas.descriptions.find(_.feature == FeatureName("Upsell"))
         assertTrue(
           schemas.descriptions.map(_.feature) == ShopFeatures.values.toList.map(_.toString),
           upsell.exists(_.fields.contains(FieldDescriptor("account", "age", "int"))),
           upsell.exists(_.fields.contains(FieldDescriptor("request", "region", "string"))),
           schemas.descriptions
-            .find(_.feature == "Mobile")
+            .find(_.feature == FeatureName("Mobile"))
             .exists(_.fields.contains(FieldDescriptor("device", "apps", "list[string]")))
         )
       },
@@ -275,8 +276,8 @@ object VariationSpec extends ZIOSpecDefault:
       test("name features, not their index: the index stays inside the SDK") {
         assertTrue(
           !schemas.descriptionsJson.contains("index"),
-          ShopFeatures.values.toList.forall(f => schemas.indexOf(f.toString).contains(f.ordinal)),
-          schemas.indexOf("NoSuchFeature").isEmpty
+          ShopFeatures.values.toList.forall(f => schemas.indexOf(FeatureName(f.toString)).contains(f.ordinal)),
+          schemas.indexOf(FeatureName("NoSuchFeature")).isEmpty
         )
       }
     ),
@@ -370,7 +371,7 @@ object VariationSpec extends ZIOSpecDefault:
         )
       },
       test("descriptions tell the variation type and the fallback") {
-        val promo = FeatureSchemas[OfferFeatures, RequestContext].descriptions.find(_.feature == "Promo")
+        val promo = FeatureSchemas[OfferFeatures, RequestContext].descriptions.find(_.feature == FeatureName("Promo"))
         assertTrue(promo.map(_.variation) == Some(VariationDescription("json", promoJson("none", 0))))
       }
     ),
@@ -417,7 +418,7 @@ object VariationSpec extends ZIOSpecDefault:
   ).provideLayer(requestContext)
 
   private def flag(feature: String, variations: List[Json], rules: FlagRule*): FlagConfig =
-    FlagConfig(feature, on = true, variations, rules.toList, fallthrough = Serve.variation(0), offVariation = 0)
+    FlagConfig(FeatureName(feature), on = true, variations, rules.toList, fallthrough = Serve.variation(0), offVariation = 0)
 
   private def split(list: Int, grid: Int): Rollout =
     Rollout(List(WeightedVariation(0, list), WeightedVariation(1, grid)))

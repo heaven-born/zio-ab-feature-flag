@@ -1,4 +1,4 @@
-# Postgres for the feature-flag backend: docker compose up -d
+# Postgres (features, flags) and ClickHouse (experiment analytics) for the feature-flag backend: docker compose up -d
 services:
   postgres:
     image: postgres:17
@@ -17,5 +17,29 @@ services:
       timeout: 3s
       retries: 20
 
+  # Exposures and metric events of experiments; the backend creates its tables at startup
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: abff-clickhouse
+    environment:
+      CLICKHOUSE_DB: abff
+      CLICKHOUSE_USER: abff
+      CLICKHOUSE_PASSWORD: abff
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "8123:8123"   # HTTP interface, used by the backend
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - abff-chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 volumes:
   abff-pgdata:
+  abff-chdata:

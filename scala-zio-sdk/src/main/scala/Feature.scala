@@ -77,13 +77,19 @@ enum EvaluationReason:
   case Off
   /** The context is listed in the flag's individual targets. */
   case TargetMatch
-  /** The rule at this index (of the flag's rules) matched first. `inExperiment`: the rule serves a rollout marked
-    * as an experiment, so this evaluation belongs to the experiment's analytics. */
-  case RuleMatch(ruleIndex: Int, inExperiment: Boolean = false)
+  /** The rule at this index (of the flag's rules) matched first; `ruleId` is its stable id. `inExperiment`: the rule
+    * serves a rollout marked as an experiment, so this evaluation belongs to the experiment's analytics. */
+  case RuleMatch(ruleIndex: Int, ruleId: Option[RuleId] = None, inExperiment: Boolean = false)
   /** No rule matched: what the fallthrough serves. `inExperiment` as in RuleMatch. */
   case Fallthrough(inExperiment: Boolean = false)
   /** The flag could not be evaluated: the fallback of the feature. */
   case Error(kind: ErrorKind)
+
+  /** The evaluation belongs to an experiment: its rule (or the fallthrough) serves a rollout marked as one. */
+  def experiment: Boolean = this match
+    case RuleMatch(_, _, in) => in
+    case Fallthrough(in)  => in
+    case _                => false
 
 enum ErrorKind:
   /** No flag config for the feature (not created on the server yet, or not loaded). */

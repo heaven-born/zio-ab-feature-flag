@@ -1,6 +1,7 @@
 package org.bvakulenko.zio.abff.featuretest
 
 import org.bvakulenko.zio.abff.{EvaluationReason, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, FlagSnapshot, Serve}
+import org.bvakulenko.zio.abff.{EnvironmentName, FeatureName, ProjectName}
 import org.bvakulenko.zio.abff.remote.{CachedFlags, FlagCache, RemoteConfig, RemoteFlags}
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFixtures.requestContext
@@ -15,19 +16,19 @@ import java.time.{Instant, LocalDate}
 object RemoteFlagsSpec extends ZIOSpecDefault:
 
   /** A test double: entries in memory, by project and environment. */
-  final class MemoryCache(entries: Ref[Map[(String, String), CachedFlags]]) extends FlagCache:
-    def load(project: String, environment: String): Task[Option[CachedFlags]] = entries.get.map(_.get(project -> environment))
-    def save(project: String, environment: String, flags: CachedFlags): Task[Unit] = entries.update(_.updated(project -> environment, flags))
+  final class MemoryCache(entries: Ref[Map[(ProjectName, EnvironmentName), CachedFlags]]) extends FlagCache:
+    def load(project: ProjectName, environment: EnvironmentName): Task[Option[CachedFlags]] = entries.get.map(_.get(project -> environment))
+    def save(project: ProjectName, environment: EnvironmentName, flags: CachedFlags): Task[Unit] = entries.update(_.updated(project -> environment, flags))
 
   private val beta = FlagConfig(
-    "Beta", on = true, List(Json.Bool(false), Json.Bool(true)), List(FlagRule("""email endsWith "@acme.com"""", 1)), Serve.variation(0), 0
+    FeatureName("Beta"), on = true, List(Json.Bool(false), Json.Bool(true)), List(FlagRule("""email endsWith "@acme.com"""", 1)), Serve.variation(0), 0
   )
 
-  private def cacheWith(entries: Map[(String, String), CachedFlags]) =
+  private def cacheWith(entries: Map[(ProjectName, EnvironmentName), CachedFlags]) =
     ZLayer(Ref.make(entries).map(MemoryCache(_): FlagCache))
 
   // A port nothing listens on: the server is down
-  private val config = RemoteConfig("http://127.0.0.1:1", "visitors", "production", initialWait = Duration.fromMillis(200))
+  private val config = RemoteConfig("http://127.0.0.1:1", ProjectName("visitors"), EnvironmentName("production"), initialWait = Duration.fromMillis(200))
 
   private val anna = Visitor("anna", "anna@acme.com", Nil, "1.0", LocalDate.of(2024, 1, 1))
 
@@ -45,8 +46,8 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
     test("starts from the cached flags of its project and environment while the server is down") {
       val cached = CachedFlags(FlagSnapshot(List(beta), Nil), Instant.parse("2026-12-01T10:00:00Z"))
       for
-        fromCache <- betaFor(cacheWith(Map(("visitors", "production") -> cached)))
-        otherEnv  <- betaFor(cacheWith(Map(("visitors", "development") -> cached)))
+        fromCache <- betaFor(cacheWith(Map((ProjectName("visitors"), EnvironmentName("production")) -> cached)))
+        otherEnv  <- betaFor(cacheWith(Map((ProjectName("visitors"), EnvironmentName("development")) -> cached)))
         noCache   <- betaFor(FlagCache.none)
       yield assertTrue(
         fromCache.value && fromCache.reason == EvaluationReason.RuleMatch(0),
@@ -56,8 +57,8 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
     },
     test("a failing cache does not stop the service") {
       val broken = ZLayer.succeed(new FlagCache:
-        def load(project: String, environment: String): Task[Option[CachedFlags]] = ZIO.fail(RuntimeException("Redis is down"))
-        def save(project: String, environment: String, flags: CachedFlags): Task[Unit] = ZIO.unit
+        def load(project: ProjectName, environment: EnvironmentName): Task[Option[CachedFlags]] = ZIO.fail(RuntimeException("Redis is down"))
+        def save(project: ProjectName, environment: EnvironmentName, flags: CachedFlags): Task[Unit] = ZIO.unit
       )
       betaFor(broken).map(detail => assertTrue(!detail.value))
     }

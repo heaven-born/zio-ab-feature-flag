@@ -4,6 +4,7 @@
   import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
   import PreviewPanel from './PreviewPanel.svelte'
+  import ExperimentResults from './ExperimentResults.svelte'
   import VariationsEditor from './VariationsEditor.svelte'
   import RuleEditor from './RuleEditor.svelte'
   import ServeEditor from './ServeEditor.svelte'
@@ -328,6 +329,10 @@
     <p class="muted">Type a context to see what this flag, as edited here (saved or not), serves for it, and why.</p>
     <PreviewPanel {project} {env} {name} {fields} {type} config={draft} />
   </section>
+
+  {#if view.flag}
+    <ExperimentResults {project} {env} {name} {type} flag={view.flag} />
+  {/if}
 
   <section class="card">
     <h2>Context</h2>

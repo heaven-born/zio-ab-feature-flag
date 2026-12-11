@@ -1,5 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import org.bvakulenko.zio.abff.FeatureName
 import org.bvakulenko.zio.abff.{Attribute, ContextKind, EvaluationReason, Feature, FeatureService, FeatureServiceLive, FlagChecker, FlagConfig, FlagRule, Key, Segment, Serve, Target, VariationType}
 import org.bvakulenko.zio.abff.flag.{FlagStoreLive, TestFlags}
 import org.bvakulenko.zio.abff.schema.{FeatureFamily, FeatureSchemas}
@@ -50,7 +51,7 @@ object TargetingSpec extends ZIOSpecDefault:
 
   /** Beta serves true when the rule matches. */
   private def beta(rule: String) =
-    service(FlagConfig("Beta", on = true, List(Json.Bool(false), Json.Bool(true)), List(FlagRule(rule, 1)), Serve.variation(0), 0))(staff)
+    service(FlagConfig(FeatureName("Beta"), on = true, List(Json.Bool(false), Json.Bool(true)), List(FlagRule(rule, 1)), Serve.variation(0), 0))(staff)
 
   private def matches(rule: String) =
     for
@@ -91,7 +92,7 @@ object TargetingSpec extends ZIOSpecDefault:
     },
     test("targets come before rules; segments are used by rules") {
       val layout = FlagConfig(
-        "Layout",
+        FeatureName("Layout"),
         on = true,
         List(Json.Str("list"), Json.Str("grid"), Json.Str("cards")),
         rules = List(FlagRule("""segment "staff"""", 2)),
@@ -114,9 +115,9 @@ object TargetingSpec extends ZIOSpecDefault:
       )
     },
     test("an enum serves its cases by name, and no other value") {
-      val look = schemas.descriptions.find(_.feature == "Look").get
+      val look = schemas.descriptions.find(_.feature == FeatureName("Look")).get
       def flag(values: String*) =
-        FlagConfig("Look", on = true, values.toList.map(Json.Str(_)), List(FlagRule("""tags contains "vip"""", 1)), Serve.variation(0), 0)
+        FlagConfig(FeatureName("Look"), on = true, values.toList.map(Json.Str(_)), List(FlagRule("""tags contains "vip"""", 1)), Serve.variation(0), 0)
       val wrong = FlagChecker.check(flag("Light", "Blue"), look)
       for
         a <- service(flag("Light", "Dark"))()(Look).variation(anna)

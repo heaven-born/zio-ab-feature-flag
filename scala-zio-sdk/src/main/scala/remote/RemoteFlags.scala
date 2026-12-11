@@ -26,8 +26,8 @@ import java.nio.charset.StandardCharsets
   *  - `checkFeatures`: check that the server's descriptions of the project's features fit the code (see RemoteFlags). */
 final case class RemoteConfig(
   baseUrl: String,
-  project: String,
-  environment: String,
+  project: ProjectName,
+  environment: EnvironmentName,
   initialWait: Duration = Duration.fromSeconds(3),
   connectTimeout: Duration = Duration.fromSeconds(5),
   idleTimeout: Duration = Duration.fromSeconds(45),
@@ -214,7 +214,7 @@ object RemoteFlags:
 
   private def open(config: RemoteConfig, client: HttpClient): Task[InputStream] =
     val request = HttpRequest
-      .newBuilder(URI.create(s"${config.baseUrl}/api/sdk/flags?project=${encode(config.project)}&environment=${encode(config.environment)}"))
+      .newBuilder(URI.create(s"${config.baseUrl}/api/sdk/flags?project=${encode(config.project.value)}&environment=${encode(config.environment.value)}"))
       .header("Accept", "text/event-stream")
       .GET()
       .build()

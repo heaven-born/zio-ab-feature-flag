@@ -68,7 +68,7 @@ object Main extends ZIOAppDefault:
           case _       => products.mkString(", ")
         // The reason tells why this variation was served: an experiment's analytics count only inExperiment ones
         val experiment = layout.reason match
-          case EvaluationReason.RuleMatch(_, true) | EvaluationReason.Fallthrough(true) => " [in experiment]"
+          case EvaluationReason.RuleMatch(_, _, true) | EvaluationReason.Fallthrough(true) => " [in experiment]"
           case _                                                                        => ""
         s"${layout.value} (${layout.reason})$experiment: $page"
       }

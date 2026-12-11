@@ -27,6 +27,25 @@
         "--bypass-lock"
       ],
       "port": 5174
+    },
+    {
+      "name": "frontend-8090",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5175",
+        "--strictPort",
+        "--bypass-lock"
+      ],
+      "env": {
+        "BACKEND_URL": "http://localhost:8090"
+      },
+      "port": 5175
     }
   ]
 }

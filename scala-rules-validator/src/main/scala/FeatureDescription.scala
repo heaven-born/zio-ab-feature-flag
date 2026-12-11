@@ -34,7 +34,7 @@ object FieldDescriptor:
 
 /** One feature case for a server and UI: its variations, and every field its rules may use
   * (the feature's own fields and those of the ambient context). */
-final case class FeatureDescription(feature: String, variation: VariationDescription, fields: List[FieldDescriptor])
+final case class FeatureDescription(feature: FeatureName, variation: VariationDescription, fields: List[FieldDescriptor])
 
 object FeatureDescription:
   given JsonCodec[FeatureDescription] = DeriveJsonCodec.gen

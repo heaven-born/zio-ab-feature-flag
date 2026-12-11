@@ -31,16 +31,16 @@ object CachedFlags:
 trait FlagCache:
 
   /** The entry of the project in the environment, if any. */
-  def load(project: String, environment: String): Task[Option[CachedFlags]]
+  def load(project: ProjectName, environment: EnvironmentName): Task[Option[CachedFlags]]
 
   /** Replaces the entry of the project in the environment. */
-  def save(project: String, environment: String, flags: CachedFlags): Task[Unit]
+  def save(project: ProjectName, environment: EnvironmentName, flags: CachedFlags): Task[Unit]
 
 object FlagCache:
 
   /** No cache: a service started while the flag server is down serves the fallbacks until it connects. */
   val none: ULayer[FlagCache] =
     ZLayer.succeed(new FlagCache:
-      def load(project: String, environment: String): Task[Option[CachedFlags]] = ZIO.none
-      def save(project: String, environment: String, flags: CachedFlags): Task[Unit] = ZIO.unit
+      def load(project: ProjectName, environment: EnvironmentName): Task[Option[CachedFlags]] = ZIO.none
+      def save(project: ProjectName, environment: EnvironmentName, flags: CachedFlags): Task[Unit] = ZIO.unit
     )

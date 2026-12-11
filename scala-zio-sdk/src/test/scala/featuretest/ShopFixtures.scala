@@ -1,5 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import org.bvakulenko.zio.abff.FeatureName
 import org.bvakulenko.zio.abff.{Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, Serve}
 import org.bvakulenko.zio.abff.flag.FlagStoreLive
 import org.bvakulenko.zio.abff.predicate.CompiledPredicate
@@ -58,7 +59,7 @@ object ShopFixtures:
   def service(rules: (ShopFeatures[?, ?], String)*): FeatureService[ShopFeatures, RequestContext] =
     val flags = rules.groupMap(_._1)(_._2).map { (feature, texts) =>
       FlagConfig(
-        feature = feature.toString,
+        feature = FeatureName(feature.toString),
         on = true,
         variations = List(Json.Bool(false), Json.Bool(true)),
         rules = texts.toList.map(FlagRule(_, 1)),

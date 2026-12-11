@@ -15,11 +15,11 @@ final case class MetadataRequestFailed(status: Int, errors: List[String])
 
 /** What the server has for the features of a project: the features whose descriptions do not fit the code (with
   * why), and the features it does not have (not published: they serve their fallbacks). */
-final case class Compatibility(problems: List[String], unpublished: List[String]):
+final case class Compatibility(problems: List[String], unpublished: List[FeatureName]):
   def compatible: Boolean = problems.isEmpty
 
 /** The server has descriptions of features that the code cannot serve the flags of. */
-final case class IncompatibleFeatures(project: String, environment: String, problems: List[String])
+final case class IncompatibleFeatures(project: ProjectName, environment: EnvironmentName, problems: List[String])
     extends RuntimeException(
       s"The flag server's features of $project in $environment do not fit the code:\n  - ${problems.mkString("\n  - ")}\n" +
         "Publish the features of this version of the code (sbt featuresPublish, or MetadataClient.publish)"
@@ -32,14 +32,14 @@ final class MetadataClient private[abff] (baseUrl: String, client: HttpClient, t
   private given JsonCodec[ServerErrors] = DeriveJsonCodec.gen
 
   /** The features of the project in the environment, as published (and still in the code). */
-  def fetch(project: String, environment: String): Task[List[FeatureDescription]] =
+  def fetch(project: ProjectName, environment: EnvironmentName): Task[List[FeatureDescription]] =
     send(request(project, environment).GET()).flatMap(body =>
       ZIO.fromEither(body.fromJson[List[FeatureDescription]]).mapError(e => MetadataRequestFailed(200, List(s"bad metadata: $e")))
     )
 
   /** Publishes the features of the manifest to the environment. See PublishMode; `prune` marks the project's
     * features that the manifest does not have as removed from the code (for a manifest of all of them). */
-  def publish(environment: String, manifest: FeatureManifest, mode: PublishMode = PublishMode.Fail, prune: Boolean = false): Task[PublishResult] =
+  def publish(environment: EnvironmentName, manifest: FeatureManifest, mode: PublishMode = PublishMode.Fail, prune: Boolean = false): Task[PublishResult] =
     val body = Publication(manifest.features, mode, prune).toJson
     send(request(manifest.project, environment).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)))
       .flatMap(text =>
@@ -47,7 +47,7 @@ final class MetadataClient private[abff] (baseUrl: String, client: HttpClient, t
       )
 
   /** Whether the server's features of the project fit the code's descriptions (see FeatureCompatibility). */
-  def check(project: String, environment: String, descriptions: List[FeatureDescription]): Task[Compatibility] =
+  def check(project: ProjectName, environment: EnvironmentName, descriptions: List[FeatureDescription]): Task[Compatibility] =
     fetch(project, environment).map { server =>
       val (problems, unpublished) = FeatureCompatibility.check(descriptions, server)
       Compatibility(problems, unpublished)
@@ -55,9 +55,9 @@ final class MetadataClient private[abff] (baseUrl: String, client: HttpClient, t
 
   private def encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
-  private def request(project: String, environment: String): HttpRequest.Builder =
+  private def request(project: ProjectName, environment: EnvironmentName): HttpRequest.Builder =
     HttpRequest
-      .newBuilder(URI.create(s"$baseUrl/api/projects/${encode(project)}/environments/${encode(environment)}/metadata"))
+      .newBuilder(URI.create(s"$baseUrl/api/projects/${encode(project.value)}/environments/${encode(environment.value)}/metadata"))
       .timeout(java.time.Duration.ofMillis(timeout.toMillis))
 
   private def send(builder: HttpRequest.Builder): Task[String] =

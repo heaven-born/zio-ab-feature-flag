@@ -7,7 +7,7 @@ import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 object FlagCheckerSpec extends ZIOSpecDefault:
 
   private val feature = FeatureDescription(
-    "Layout",
+    FeatureName("Layout"),
     VariationDescription(VariationTypeName.StringType, Json.Str("list")),
     List(
       FieldDescriptor("customer", "id", "string", key = true),
@@ -17,7 +17,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
   )
 
   private val good = FlagConfig(
-    feature = "Layout",
+    feature = FeatureName("Layout"),
     on = true,
     variations = List(Json.Str("list"), Json.Str("grid")),
     rules = List(FlagRule("age >= 18", 1)),
@@ -97,7 +97,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
       )
       val checked = FlagChecker.check(flag, feature, List(staff)).toOption.get
       def eval(id: String, country: String, age: Int) =
-        val e = FlagEvaluator.evaluate("Layout", checked, Map(
+        val e = FlagEvaluator.evaluate(FeatureName("Layout"), checked, Map(
           "customer.id" -> Json.Str(id), "customer.country" -> Json.Str(country), "customer.age" -> Json.Num(age)
         ))
         (e.value, e.reason, e.ruleIndex)
@@ -106,17 +106,17 @@ object FlagCheckerSpec extends ZIOSpecDefault:
         eval("carl", "DE", 30) == (Json.Str("list"), "RuleMatch", Some(0)),
         eval("anna", "DE", 30) == (Json.Str("grid"), "RuleMatch", Some(1)),
         eval("dora", "US", 30) == (Json.Str("list"), "Fallthrough", None),
-        FlagEvaluator.evaluate("Layout", checked.copy(on = false), Map.empty).reason == "Off",
+        FlagEvaluator.evaluate(FeatureName("Layout"), checked.copy(on = false), Map.empty).reason == "Off",
         FlagChecker.check(flag, feature).left.toOption.exists(_.exists(_.contains("Unknown segment 'staff'")))
       )
     },
     test("the code fits the server's description if it has all of it: type, enum values, fields") {
       val server = feature.copy(fields = feature.fields.take(2))
-      val enumFeature = FeatureDescription("Look", VariationDescription("enum", Json.Str("Light"), List("Light", "Dark")), Nil)
-      val (problems, unpublished) = FeatureCompatibility.check(List(feature, enumFeature.copy(feature = "New")), List(server))
+      val enumFeature = FeatureDescription(FeatureName("Look"), VariationDescription("enum", Json.Str("Light"), List("Light", "Dark")), Nil)
+      val (problems, unpublished) = FeatureCompatibility.check(List(feature, enumFeature.copy(feature = FeatureName("New"))), List(server))
       assertTrue(
         problems.isEmpty, // the code has a field more
-        unpublished == List("New"),
+        unpublished == List(FeatureName("New")),
         FeatureCompatibility.problems(feature.copy(variation = VariationDescription("int", Json.Num(1))), server) ==
           List("Layout: its variations are string on the server, int in the code"),
         FeatureCompatibility.problems(feature.copy(fields = feature.fields.drop(1)), server) ==

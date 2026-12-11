@@ -71,8 +71,10 @@ final case class WeightedVariation(variation: Int, weight: Int)
 object WeightedVariation:
   given JsonCodec[WeightedVariation] = DeriveJsonCodec.gen
 
-/** A rule of a flag: when its condition matches, the flag serves a `variation` (its index) or a `rollout`. */
-final case class FlagRule(rule: String, variation: Option[Int] = None, rollout: Option[Rollout] = None):
+/** A rule of a flag: when its condition matches, the flag serves a `variation` (its index) or a `rollout`.
+  * `id`: stable while the rule lives, whatever its position (rules move, others come and go), so the analytics of an
+  * experiment stay with its rule. The server gives one to a rule that has none. */
+final case class FlagRule(rule: String, variation: Option[Int] = None, rollout: Option[Rollout] = None, id: Option[RuleId] = None):
   def serve: Serve = Serve(variation, rollout)
 
 object FlagRule:
@@ -92,7 +94,7 @@ object Target:
   * Evaluation: when off, `offVariation`; else the variation of the target listing the context; else what the first
   * rule that matches serves; else `fallthrough`. Variations are referenced by their index in `variations`. */
 final case class FlagConfig(
-  feature: String,
+  feature: FeatureName,
   on: Boolean,
   variations: List[Json],
   rules: List[FlagRule],
@@ -103,6 +105,14 @@ final case class FlagConfig(
 
 object FlagConfig:
   given JsonCodec[FlagConfig] = DeriveJsonCodec.gen
+
+  /** The flag with an id on every rule: rules without one, or with the id of an earlier rule (a copy), get a new one. */
+  def withRuleIds(config: FlagConfig, newId: () => RuleId = () => RuleId.random()): FlagConfig =
+    val (rules, _) = config.rules.foldLeft((Vector.empty[FlagRule], Set.empty[RuleId])) { case ((done, taken), rule) =>
+      val id = rule.id.filterNot(taken).getOrElse(Iterator.continually(newId()).find(!taken(_)).get)
+      (done :+ rule.copy(id = Some(id)), taken + id)
+    }
+    config.copy(rules = rules.toList)
 
 /** A checked Serve: a variation, or a rollout whose field is resolved and whose weights are valid. */
 enum CheckedServe:
@@ -133,7 +143,7 @@ object Bucketing:
 
   private val Max = java.lang.Long.parseLong("FFFFFFFFFFFFFFF", 16).toDouble
 
-  def prefix(feature: String, seed: Option[Long]): String = seed.fold(feature)(_.toString)
+  def prefix(feature: FeatureName, seed: Option[Long]): String = seed.fold(feature.value)(_.toString)
 
   def bucket(prefix: String, value: String): Double =
     val digest = java.security.MessageDigest.getInstance("SHA-1").digest(s"$prefix.$value".getBytes("UTF-8"))

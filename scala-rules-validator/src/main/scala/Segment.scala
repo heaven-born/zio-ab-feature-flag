@@ -3,7 +3,7 @@ package org.bvakulenko.abff.rules
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** A named group of contexts of one kind, by the values of their key attribute: "beta testers" (customers
-  * anna, bob...), "staff". Configured in the UI per environment and shared by the flags of every service there.
+  * anna, bob...), "staff". Configured in the UI per project and environment and shared by the flags there.
   * A rule uses it as `segment "beta"`, which holds when the key attribute of kind `kind` is one of `values`. */
 final case class Segment(name: String, kind: String, values: List[String], description: String = "")
 
@@ -20,7 +20,7 @@ object Segment:
       Option.when(segment.values.distinct.size != segment.values.size)("Duplicate values")
     ).flatten
 
-/** What the server streams to the SDK of a service in an environment: its flags and every segment there. */
+/** What the server streams to the SDKs of a project in an environment: its flags and every segment there. */
 final case class FlagSnapshot(flags: List[FlagConfig], segments: List[Segment])
 
 object FlagSnapshot:

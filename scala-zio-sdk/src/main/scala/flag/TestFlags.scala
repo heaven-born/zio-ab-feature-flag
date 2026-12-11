@@ -45,7 +45,7 @@ final class TestFlags[F[T, V] <: Feature[T, V], C] private (
     configs.updateZIO(all => apply(all - feature.toString))
 
   private def flag(feature: Feature[?, ?], variations: List[zio.json.ast.Json]): FlagConfig =
-    FlagConfig(feature.toString, on = true, variations, Nil, Serve.variation(0), offVariation = 0)
+    FlagConfig(FeatureName(feature.toString), on = true, variations, Nil, Serve.variation(0), offVariation = 0)
 
   private def change(feature: Feature[?, ?])(f: Option[FlagConfig] => FlagConfig): UIO[Unit] =
     configs.updateZIO(all => apply(all.updated(feature.toString, f(all.get(feature.toString)))))

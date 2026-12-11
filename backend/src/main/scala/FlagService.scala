@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{Evaluation, ExpressionParser, FeatureDescription, FlagChecker, FlagConfig, FlagEvaluator, FlagSnapshot, Publication, PublishMode, PublishResult, RawExpr, Segment, TypeChecker}
+import org.bvakulenko.abff.rules.{EnvironmentName, FeatureName, ProjectName, Evaluation, ExpressionParser, FeatureDescription, FlagChecker, FlagConfig, FlagEvaluator, FlagSnapshot, Publication, PublishMode, PublishResult, RawExpr, Segment, TypeChecker}
 import zio.json.ast.Json
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.stream.ZStream
@@ -28,10 +28,10 @@ object FeatureView:
 enum Change:
   case Environments
   case Projects
-  case Metadata(project: String, environment: String)
-  case Flags(project: String, environment: String)
+  case Metadata(project: ProjectName, environment: EnvironmentName)
+  case Flags(project: ProjectName, environment: EnvironmentName)
   /** Segments of the project in the environment changed: its flags may evaluate differently. */
-  case Segments(project: String, environment: String)
+  case Segments(project: ProjectName, environment: EnvironmentName)
 
 enum ApiError:
   case NotFound(message: String)
@@ -45,23 +45,19 @@ enum ApiError:
   * refused instead of creating one. */
 final class FlagService(repository: FlagRepository, changes: Hub[Change]):
 
-  private val Name = "[a-z][a-z0-9-]{0,39}".r
+  def environments: Task[List[EnvironmentName]] = repository.environments
 
-  def environments: Task[List[String]] = repository.environments
+  def projects: Task[List[ProjectName]] = repository.projects
 
-  def projects: Task[List[String]] = repository.projects
+  def createEnvironment(name: String): IO[ApiError | Throwable, List[EnvironmentName]] =
+    create("environment", EnvironmentName.parse(name), repository.createEnvironment, Change.Environments) *> repository.environments
 
-  def createEnvironment(name: String): IO[ApiError | Throwable, List[String]] =
-    create("environment", name, repository.createEnvironment, Change.Environments) *> repository.environments
+  def createProject(name: String): IO[ApiError | Throwable, List[ProjectName]] =
+    create("project", ProjectName.parse(name), repository.createProject, Change.Projects) *> repository.projects
 
-  def createProject(name: String): IO[ApiError | Throwable, List[String]] =
-    create("project", name, repository.createProject, Change.Projects) *> repository.projects
-
-  private def create(what: String, name: String, insert: String => Task[Boolean], change: Change): IO[ApiError | Throwable, Unit] =
+  private def create[N](what: String, parsed: Either[String, N], insert: N => Task[Boolean], change: Change): IO[ApiError | Throwable, Unit] =
     for
-      _ <- ZIO.unless(Name.matches(name))(
-             ZIO.fail(ApiError.Invalid(List(s"'$name' is not a valid $what name: lowercase letters, digits and '-'")))
-           )
+      name <- ZIO.fromEither(parsed).mapError(e => ApiError.Invalid(List(e)))
       created <- insert(name)
       _ <- ZIO.unless(created)(ZIO.fail(ApiError.Invalid(List(s"The $what '$name' already exists"))))
       _ <- ZIO.logInfo(s"The $what $name created")
@@ -69,13 +65,13 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     yield ()
 
   /** The features of the project in the environment, as published (those still in the code). */
-  def metadata(project: String, environment: String): IO[ApiError | Throwable, List[FeatureDescription]] =
+  def metadata(project: ProjectName, environment: EnvironmentName): IO[ApiError | Throwable, List[FeatureDescription]] =
     existing(project, environment) *>
       repository.features(project, environment).map(_.filter(_.removedAt.isEmpty).map(_.description))
 
   /** Publishes feature descriptions of the project (from sbt, CI or code): new ones are created; ones the server has
     * with another description (or marked removed) are replaced in override mode, refused in fail mode. */
-  def publish(project: String, environment: String, publication: Publication): IO[ApiError | Throwable, PublishResult] =
+  def publish(project: ProjectName, environment: EnvironmentName, publication: Publication): IO[ApiError | Throwable, PublishResult] =
     val features = publication.features
     val duplicates = features.groupBy(_.feature).collect { case (name, all) if all.size > 1 => name }
     for
@@ -105,7 +101,7 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
            )
     yield result
 
-  def features(project: String, environment: String): IO[ApiError | Throwable, List[FeatureView]] =
+  def features(project: ProjectName, environment: EnvironmentName): IO[ApiError | Throwable, List[FeatureView]] =
     for
       _        <- existing(project, environment)
       features <- repository.features(project, environment)
@@ -115,7 +111,7 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
       val byFeature = flags.map(f => f.config.feature -> f).toMap
       features.map(feature => view(feature, byFeature.get(feature.description.feature), segments))
 
-  def feature(project: String, environment: String, name: String): IO[ApiError | Throwable, FeatureView] =
+  def feature(project: ProjectName, environment: EnvironmentName, name: FeatureName): IO[ApiError | Throwable, FeatureView] =
     features(project, environment).flatMap(all =>
       ZIO
         .fromOption(all.find(_.description.feature == name))
@@ -123,16 +119,16 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     )
 
   /** Errors of a rule of the feature (empty when valid): for the UI, while the rule is typed. */
-  def checkRule(project: String, environment: String, name: String, rule: String): IO[ApiError | Throwable, List[String]] =
+  def checkRule(project: ProjectName, environment: EnvironmentName, name: FeatureName, rule: String): IO[ApiError | Throwable, List[String]] =
     feature(project, environment, name).zipWith(repository.segments(project, environment)) { (f, segments) =>
       TypeChecker.check(rule, f.description, segments).left.toOption.toList
     }
 
   /** What a flag (saved or not, as the UI edits it) serves for a context given by field (`kind.name`): a preview. */
   def evaluate(
-    project: String,
-    environment: String,
-    name: String,
+    project: ProjectName,
+    environment: EnvironmentName,
+    name: FeatureName,
     config: FlagConfig,
     context: Map[String, Json]
   ): IO[ApiError | Throwable, Evaluation] =
@@ -142,11 +138,11 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
       checked  <- ZIO.fromEither(FlagChecker.check(config, current.description, segments)).mapError(ApiError.Invalid(_))
     yield FlagEvaluator.evaluate(name, checked, context)
 
-  def segments(project: String, environment: String): IO[ApiError | Throwable, List[Segment]] =
+  def segments(project: ProjectName, environment: EnvironmentName): IO[ApiError | Throwable, List[Segment]] =
     existing(project, environment) *> repository.segments(project, environment)
 
   /** Creates or replaces a segment, and streams it to the SDKs of the project in the environment. */
-  def saveSegment(project: String, environment: String, name: String, segment: Segment): IO[ApiError | Throwable, List[Segment]] =
+  def saveSegment(project: ProjectName, environment: EnvironmentName, name: String, segment: Segment): IO[ApiError | Throwable, List[Segment]] =
     val cleaned = segment.copy(values = segment.values.map(_.trim).filter(_.nonEmpty).distinct)
     for
       _ <- existing(project, environment)
@@ -160,7 +156,7 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     yield all
 
   /** Deletes a segment no flag rule of the project in the environment uses. */
-  def deleteSegment(project: String, environment: String, name: String): IO[ApiError | Throwable, Unit] =
+  def deleteSegment(project: ProjectName, environment: EnvironmentName, name: String): IO[ApiError | Throwable, Unit] =
     for
       flags <- repository.flags(project, environment)
       users = flags.filter(f => f.config.rules.exists(r => ExpressionParser.parse(r.rule).toOption.exists(RawExpr.segments(_).contains(name))))
@@ -173,7 +169,8 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     yield ()
 
   /** Checks the flag against its feature, then stores it and streams it to the SDKs of the project in the environment. */
-  def save(project: String, environment: String, name: String, config: FlagConfig): IO[ApiError | Throwable, FeatureView] =
+  def save(project: ProjectName, environment: EnvironmentName, name: FeatureName, edited: FlagConfig): IO[ApiError | Throwable, FeatureView] =
+    val config = FlagConfig.withRuleIds(edited)
     for
       current <- feature(project, environment, name)
       _ <- ZIO.when(config.feature != name)(ZIO.fail(ApiError.Invalid(List(s"The flag is for '${config.feature}', not '$name'"))))
@@ -185,13 +182,13 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
       saved <- feature(project, environment, name)
     yield saved
 
-  def deleteFlag(project: String, environment: String, name: String): IO[ApiError | Throwable, Unit] =
+  def deleteFlag(project: ProjectName, environment: EnvironmentName, name: FeatureName): IO[ApiError | Throwable, Unit] =
     repository.deleteFlag(project, environment, name).flatMap {
       case true  => changes.publish(Change.Flags(project, environment)).unit
       case false => ZIO.fail(ApiError.NotFound(s"No flag for '$name' in $project ($environment)"))
     }
 
-  def deleteFeature(project: String, environment: String, name: String): IO[ApiError | Throwable, Unit] =
+  def deleteFeature(project: ProjectName, environment: EnvironmentName, name: FeatureName): IO[ApiError | Throwable, Unit] =
     repository.deleteFeature(project, environment, name).flatMap {
       case true =>
         changes.publish(Change.Metadata(project, environment)) *> changes.publish(Change.Flags(project, environment)).unit
@@ -199,7 +196,7 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     }
 
   /** The flags and segments of a project in an environment, on subscription and again whenever one of them changes. */
-  def flagSnapshots(project: String, environment: String): ZStream[Any, ApiError | Throwable, FlagSnapshot] =
+  def flagSnapshots(project: ProjectName, environment: EnvironmentName): ZStream[Any, ApiError | Throwable, FlagSnapshot] =
     ZStream.fromZIO(existing(project, environment)) *>
       ZStream.unwrapScoped(
         changes.subscribe.map { queue =>
@@ -220,7 +217,7 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     ZStream.unwrapScoped(ZStream.fromHubScoped(changes))
 
   /** Fails with NotFound for a project or an environment that was not created. */
-  def existing(project: String, environment: String): IO[ApiError | Throwable, Unit] =
+  def existing(project: ProjectName, environment: EnvironmentName): IO[ApiError | Throwable, Unit] =
     for
       projects <- repository.projects
       _ <- ZIO.unless(projects.contains(project))(

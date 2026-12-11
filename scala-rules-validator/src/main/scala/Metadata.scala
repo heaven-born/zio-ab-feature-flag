@@ -23,7 +23,7 @@ object PublishMode:
     }
   )
 
-/** Feature descriptions to publish for a service in an environment. `prune`: mark the service's features that are
+/** Feature descriptions to publish for a project in an environment. `prune`: mark the project's features that are
   * not in `features` as removed from the code (the UI shows them as "not in code"): for a publication of all of them. */
 final case class Publication(features: List[FeatureDescription], mode: PublishMode = PublishMode.Fail, prune: Boolean = false)
 
@@ -33,10 +33,10 @@ object Publication:
 /** What a publication did, by feature name. `problems`: what is wrong with existing flags against the descriptions
   * it changed. */
 final case class PublishResult(
-  created: List[String] = Nil,
-  updated: List[String] = Nil,
-  unchanged: List[String] = Nil,
-  removed: List[String] = Nil,
+  created: List[FeatureName] = Nil,
+  updated: List[FeatureName] = Nil,
+  unchanged: List[FeatureName] = Nil,
+  removed: List[FeatureName] = Nil,
   problems: List[String] = Nil
 )
 
@@ -71,7 +71,7 @@ object FeatureCompatibility:
     variation ++ fields
 
   /** The problems of every feature of the code that the server has; and the features the server does not have. */
-  def check(code: List[FeatureDescription], server: List[FeatureDescription]): (List[String], List[String]) =
+  def check(code: List[FeatureDescription], server: List[FeatureDescription]): (List[String], List[FeatureName]) =
     val byName = server.map(f => f.feature -> f).toMap
     val all = code.flatMap(c => byName.get(c.feature).toList.flatMap(problems(c, _)))
     val unpublished = code.map(_.feature).filterNot(byName.contains)

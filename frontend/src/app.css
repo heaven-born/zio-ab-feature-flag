@@ -236,3 +236,14 @@ td.name { font-weight: 600; }
 h2 .heading-select { font: inherit; padding: 2px 6px; margin-left: 2px; vertical-align: baseline; }
 h2.who-gets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 h2.who-gets .everyone { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font-size: 14px; font-weight: 500; }
+
+/* Experiment results */
+.results-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.results-head h2 { margin-right: auto; }
+.results-head label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.results h3 { font-size: 14px; margin: 18px 0 8px; }
+.results-table td { white-space: nowrap; }
+.results-table tr.win td:nth-child(5) b { color: var(--ok); }
+.results-table tr.loss td:nth-child(5) b { color: var(--bad); }
+.badge.win { background: var(--ok-soft); color: var(--ok); }
+.badge.loss { background: var(--bad-soft); color: var(--bad); }
