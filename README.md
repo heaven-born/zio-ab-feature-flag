@@ -54,8 +54,13 @@ switcher, next to the environment; create one there too.
 Every **environment** (`development` and `production` to start with) has its own features, flags and segments in each
 project. Features are per environment too, because each environment runs its own version of the code.
 
-An app names both in `RemoteConfig(baseUrl, project, environment)`. The server refuses projects and environments that
+An app names both in `RemoteConfig(baseUrl, ProjectName("shop"), EnvironmentName("production"))`. The server refuses projects and environments that
 were not created in the UI.
+
+Names that address things on the server are types of their own, not strings: `ProjectName`, `EnvironmentName`,
+`FeatureName`, `RuleId` (opaque types over String, in scala-rules-validator, shared by the SDK and the server). One
+cannot be passed for another, nor compared with a String. `ProjectName("shop")` checks the name and throws on an
+invalid one; `ProjectName.parse` returns an Either.
 
 ## Flags
 
@@ -115,7 +120,7 @@ deployed, and deploys do not change what the UI shows.
 The code that declares features names their project, for the tools:
 
 ```scala
-object ShopManifest extends ProjectManifest("shop"):
+object ShopManifest extends ProjectManifest(ProjectName("shop")):
   def descriptions = FeatureSchemas[ShopFeatures, RequestInfo].descriptions
 ```
 

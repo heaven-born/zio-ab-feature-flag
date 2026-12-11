@@ -6,7 +6,7 @@ import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec, JsonEncoder
 import zio.http.*
 import zio.http.codec.PathCodec
 import zio.stream.ZStream
-import zio.{Duration, ZIO}
+import zio.{Duration, IO, ZIO}
 
 /** A new environment or project. */
 final case class NewName(name: String)
@@ -46,14 +46,17 @@ object Api:
 
   private def analytics[A](f: AnalyticsService => ZIO[Any, ApiError | Throwable, A]) = ZIO.serviceWithZIO[AnalyticsService](f)
 
-  /** A name in a path, checked: a request with an invalid one matches no route. */
-  private def named[N](name: String, parse: String => Either[String, N], value: N => String): PathCodec[N] =
-    PathCodec.string(name).transformOrFailLeft(parse)(value)
+  private val scope: PathCodec[(String, String)] = Root / "api" / "projects" / string("project") / "environments" / string("env")
 
-  private val scope: PathCodec[(ProjectName, EnvironmentName)] =
-    Root / "api" / "projects" / named("project", ProjectName.parse, _.value) / "environments" / named("env", EnvironmentName.parse, _.value)
+  /** A name from a path, checked: an invalid one is a 400 (a path codec that fails would be a 500 in zio-http). */
+  private def named[N](parse: String => Either[String, N], text: String): IO[ApiError, N] =
+    ZIO.fromEither(parse(text)).mapError(e => ApiError.Invalid(List(e)))
 
-  private val feature: PathCodec[FeatureName] = named("name", FeatureName.parse, _.value)
+  private def scoped(project: String, env: String): IO[ApiError, (ProjectName, EnvironmentName)] =
+    named(ProjectName.parse, project).zip(named(EnvironmentName.parse, env))
+
+  private def scoped(project: String, env: String, feature: String): IO[ApiError, (ProjectName, EnvironmentName, FeatureName)] =
+    scoped(project, env).zip(named(FeatureName.parse, feature))
 
   val routes: Routes[FlagService & AnalyticsService, Nothing] = Routes(
     Method.GET / "api" / "environments" -> handler { (_: Request) =>
@@ -68,62 +71,70 @@ object Api:
     Method.POST / "api" / "projects" -> handler { (request: Request) =>
       respond(body[NewName](request).flatMap(p => flags(_.createProject(p.name))))
     },
-    Method.GET / scope / "features" -> handler { (project: ProjectName, env: EnvironmentName, _: Request) =>
-      respond(flags(_.features(project, env)))
+    Method.GET / scope / "features" -> handler { (p: String, e: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => flags(_.features(project, env))))
     },
-    Method.GET / scope / "features" / feature -> handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, _: Request) =>
-      respond(flags(_.feature(project, env, name)))
+    Method.GET / scope / "features" / string("name") -> handler { (p: String, e: String, n: String, _: Request) =>
+      respond(scoped(p, e, n).flatMap((project, env, name) => flags(_.feature(project, env, name))))
     },
-    Method.DELETE / scope / "features" / feature -> handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, _: Request) =>
-      respond(flags(_.deleteFeature(project, env, name)).as(Errors(Nil)))
+    Method.DELETE / scope / "features" / string("name") -> handler { (p: String, e: String, n: String, _: Request) =>
+      respond(scoped(p, e, n).flatMap((project, env, name) => flags(_.deleteFeature(project, env, name))).as(Errors(Nil)))
     },
-    Method.POST / scope / "features" / feature / "check-rule" ->
-      handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, request: Request) =>
-        respond(body[RuleCheck](request).flatMap(check => flags(_.checkRule(project, env, name, check.rule))).map(Errors(_)))
-      },
-    Method.POST / scope / "features" / feature / "evaluate" ->
-      handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, request: Request) =>
-        respond(body[Preview](request).flatMap(p => flags(_.evaluate(project, env, name, p.flag, p.context))))
-      },
-    Method.PUT / scope / "flags" / feature -> handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, request: Request) =>
-      respond(body[FlagConfig](request).flatMap(config => flags(_.save(project, env, name, config))))
+    Method.POST / scope / "features" / string("name") / "check-rule" -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(
+        scoped(p, e, n).zip(body[RuleCheck](request))
+          .flatMap((project, env, name, check) => flags(_.checkRule(project, env, name, check.rule)))
+          .map(Errors(_))
+      )
     },
-    Method.DELETE / scope / "flags" / feature -> handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, _: Request) =>
-      respond(flags(_.deleteFlag(project, env, name)).as(Errors(Nil)))
+    Method.POST / scope / "features" / string("name") / "evaluate" -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(
+        scoped(p, e, n).zip(body[Preview](request))
+          .flatMap((project, env, name, preview) => flags(_.evaluate(project, env, name, preview.flag, preview.context)))
+      )
     },
-    Method.GET / scope / "segments" -> handler { (project: ProjectName, env: EnvironmentName, _: Request) =>
-      respond(flags(_.segments(project, env)))
+    Method.PUT / scope / "flags" / string("name") -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(scoped(p, e, n).zip(body[FlagConfig](request)).flatMap((project, env, name, config) => flags(_.save(project, env, name, config))))
     },
-    Method.PUT / scope / "segments" / string("name") -> handler { (project: ProjectName, env: EnvironmentName, name: String, request: Request) =>
-      respond(body[Segment](request).flatMap(segment => flags(_.saveSegment(project, env, name, segment))))
+    Method.DELETE / scope / "flags" / string("name") -> handler { (p: String, e: String, n: String, _: Request) =>
+      respond(scoped(p, e, n).flatMap((project, env, name) => flags(_.deleteFlag(project, env, name))).as(Errors(Nil)))
     },
-    Method.DELETE / scope / "segments" / string("name") -> handler { (project: ProjectName, env: EnvironmentName, name: String, _: Request) =>
-      respond(flags(_.deleteSegment(project, env, name)).as(Errors(Nil)))
+    Method.GET / scope / "segments" -> handler { (p: String, e: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => flags(_.segments(project, env))))
     },
-    Method.GET / scope / "metadata" -> handler { (project: ProjectName, env: EnvironmentName, _: Request) =>
-      respond(flags(_.metadata(project, env)))
+    Method.PUT / scope / "segments" / string("name") -> handler { (p: String, e: String, name: String, request: Request) =>
+      respond(scoped(p, e).zip(body[Segment](request)).flatMap((project, env, segment) => flags(_.saveSegment(project, env, name, segment))))
     },
-    Method.POST / scope / "metadata" -> handler { (project: ProjectName, env: EnvironmentName, request: Request) =>
-      respond(body[Publication](request).flatMap(p => flags(_.publish(project, env, p))))
+    Method.DELETE / scope / "segments" / string("name") -> handler { (p: String, e: String, name: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => flags(_.deleteSegment(project, env, name))).as(Errors(Nil)))
     },
-    Method.GET / scope / "metrics" -> handler { (project: ProjectName, env: EnvironmentName, _: Request) =>
-      respond(analytics(_.metrics(project, env)))
+    Method.GET / scope / "metadata" -> handler { (p: String, e: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => flags(_.metadata(project, env))))
     },
-    Method.POST / scope / "metrics" -> handler { (project: ProjectName, env: EnvironmentName, request: Request) =>
-      respond(body[MetricPublication](request).flatMap(p => analytics(_.publishMetrics(project, env, p))).as(Errors(Nil)))
+    Method.POST / scope / "metadata" -> handler { (p: String, e: String, request: Request) =>
+      respond(scoped(p, e).zip(body[Publication](request)).flatMap((project, env, publication) => flags(_.publish(project, env, publication))))
     },
-    Method.POST / scope / "events" -> handler { (project: ProjectName, env: EnvironmentName, request: Request) =>
-      respond(body[EventBatch](request).flatMap(batch => analytics(_.ingest(project, env, batch))).as(Errors(Nil)))
+    Method.GET / scope / "metrics" -> handler { (p: String, e: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.metrics(project, env))))
     },
-    Method.GET / scope / "features" / feature / "results" ->
-      handler { (project: ProjectName, env: EnvironmentName, name: FeatureName, request: Request) =>
-        request.queryParam("metric") match
-          case Some(metric) =>
-            val since = request.queryParam("since").flatMap(_.toLongOption)
-            respond(analytics(_.results(project, env, name, metric, since)))
-          case None =>
-            ZIO.succeed(Response.json(Errors(List("The query parameter 'metric' is required")).toJson).status(Status.BadRequest))
-      },
+    Method.POST / scope / "metrics" -> handler { (p: String, e: String, request: Request) =>
+      respond(
+        scoped(p, e).zip(body[MetricPublication](request))
+          .flatMap((project, env, publication) => analytics(_.publishMetrics(project, env, publication)))
+          .as(Errors(Nil))
+      )
+    },
+    Method.POST / scope / "events" -> handler { (p: String, e: String, request: Request) =>
+      respond(scoped(p, e).zip(body[EventBatch](request)).flatMap((project, env, batch) => analytics(_.ingest(project, env, batch))).as(Errors(Nil)))
+    },
+    Method.GET / scope / "features" / string("name") / "results" -> handler { (p: String, e: String, n: String, request: Request) =>
+      request.queryParam("metric") match
+        case Some(metric) =>
+          val since = request.queryParam("since").flatMap(_.toLongOption)
+          respond(scoped(p, e, n).flatMap((project, env, name) => analytics(_.results(project, env, name, metric, since))))
+        case None =>
+          ZIO.succeed(Response.json(Errors(List("The query parameter 'metric' is required")).toJson).status(Status.BadRequest))
+    },
     Method.GET / "api" / "events" -> handler { (_: Request) =>
       def scoped(project: ProjectName, env: EnvironmentName, extra: String = "") =
         s"""{"project":${project.toJson},"environment":${env.toJson}$extra}"""
