@@ -110,6 +110,21 @@ object FlagCheckerSpec extends ZIOSpecDefault:
         FlagChecker.check(flag, feature).left.toOption.exists(_.exists(_.contains("Unknown segment 'staff'")))
       )
     },
+    test("the code fits the server's description if it has all of it: type, enum values, fields") {
+      val server = feature.copy(fields = feature.fields.take(2))
+      val enumFeature = FeatureDescription("Look", VariationDescription("enum", Json.Str("Light"), List("Light", "Dark")), Nil)
+      val (problems, unpublished) = FeatureCompatibility.check(List(feature, enumFeature.copy(feature = "New")), List(server))
+      assertTrue(
+        problems.isEmpty, // the code has a field more
+        unpublished == List("New"),
+        FeatureCompatibility.problems(feature.copy(variation = VariationDescription("int", Json.Num(1))), server) ==
+          List("Layout: its variations are string on the server, int in the code"),
+        FeatureCompatibility.problems(feature.copy(fields = feature.fields.drop(1)), server) ==
+          List("Layout: the code has no field customer.id (string)"),
+        FeatureCompatibility.problems(enumFeature.copy(variation = enumFeature.variation.copy(values = List("Light"))), enumFeature) ==
+          List("Look: the enum in the code has no Dark")
+      )
+    },
     test("compares versions") {
       assertTrue(
         Versions.compare("2.10", "2.9").contains(1),

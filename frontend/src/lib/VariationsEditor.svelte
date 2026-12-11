@@ -2,7 +2,7 @@
   import { isEnumList, isReferenced, isStandardBoolean, removeVariation, toEnumValues, toStandardBoolean } from './flag.js'
   import JsonInput from './JsonInput.svelte'
 
-  /** `values` and `fallback`: an enum's values and default, as the code publishes them. */
+  /** `values` and `fallback`: an enum's values and the fallback, as the code publishes them. */
   let { config = $bindable(), type, values = [], fallback = null } = $props()
 
   const missing = $derived(values.filter((v) => !config.variations.includes(v)))
@@ -23,8 +23,8 @@
   <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
   {#if isEnumList(config.variations, values)}
     <div class="boolean-variations">
-      {#each values as value}<span class="bool enum" class:default={value === fallback}
-        title={value === fallback ? 'The default in the code' : ''}>{value}</span>{/each}
+      {#each values as value}<span class="bool enum" class:fallback={value === fallback}
+        title={value === fallback ? 'The fallback in the code: served when the flag cannot be evaluated' : ''}>{value}</span>{/each}
     </div>
   {:else}
     <div class="alert warn">
@@ -58,8 +58,8 @@
   <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
   {#if isEnumList(config.variations, values)}
     <div class="boolean-variations">
-      {#each values as value}<span class="bool enum" class:default={value === fallback}
-        title={value === fallback ? 'The default in the code' : ''}>{value}</span>{/each}
+      {#each values as value}<span class="bool enum" class:fallback={value === fallback}
+        title={value === fallback ? 'The fallback in the code: served when the flag cannot be evaluated' : ''}>{value}</span>{/each}
     </div>
   {:else}
     <div class="alert warn">

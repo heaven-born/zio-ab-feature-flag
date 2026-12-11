@@ -3,10 +3,10 @@ package org.bvakulenko.abff.rules
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.json.ast.Json
 
-/** The variations of a feature, as the SDK describes them: the type of every variation value and the default the
-  * code serves when the flag cannot be evaluated (no flag config, an error). `values`: for an enum, its values (the
+/** The variations of a feature, as the SDK describes them: the type of every variation value and the fallback the
+  * code serves when the flag cannot be evaluated (no flag, a flag that does not fit, an error). `values`: for an enum, its values (the
   * names of its cases, in their order); the only values its variations may have. */
-final case class VariationDescription(`type`: String, default: Json, values: List[String] = Nil)
+final case class VariationDescription(`type`: String, fallback: Json, values: List[String] = Nil)
 
 object VariationDescription:
   given JsonCodec[VariationDescription] = DeriveJsonCodec.gen

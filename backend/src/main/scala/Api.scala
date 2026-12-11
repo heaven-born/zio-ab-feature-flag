@@ -1,22 +1,18 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{FeatureDescription, FlagConfig, Segment}
+import org.bvakulenko.abff.rules.{FlagConfig, Publication, Segment}
 import zio.json.ast.Json
 import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec, JsonEncoder}
 import zio.http.*
+import zio.http.codec.PathCodec
 import zio.stream.ZStream
 import zio.{Duration, ZIO}
 
-/** What an SDK publishes at startup: the features of a service, in the environment it runs in. */
-final case class Metadata(environment: String, service: String, features: List[FeatureDescription])
+/** A new environment or project. */
+final case class NewName(name: String)
 
-object Metadata:
-  given JsonCodec[Metadata] = DeriveJsonCodec.gen
-
-final case class NewEnvironment(name: String)
-
-object NewEnvironment:
-  given JsonCodec[NewEnvironment] = DeriveJsonCodec.gen
+object NewName:
+  given JsonCodec[NewName] = DeriveJsonCodec.gen
 
 /** A preview: what this flag (as edited, saved or not) serves for this context (values by `kind.name`). */
 final case class Preview(flag: FlagConfig, context: Map[String, Json])
@@ -34,85 +30,94 @@ final case class Errors(errors: List[String])
 object Errors:
   given JsonCodec[Errors] = DeriveJsonCodec.gen
 
-/** The HTTP API:
-  *  - for the UI: environments; the features (of every service) of an environment with their flags, rule checks,
-  *    saving and deleting flags, a stream of changes. A feature is addressed by environment, service and name:
-  *    /api/environments/{env}/services/{service}/...;
-  *  - for SDKs: publishing the metadata of a service in an environment, a stream of its flags there (Server-Sent Events). */
+/** The HTTP API. Features, flags, segments and metadata belong to a project in an environment:
+  * /api/projects/{project}/environments/{env}/...
+  *  - for the UI: projects and environments; features with their flags, rule checks, previews, saving and deleting
+  *    flags, segments; a stream of changes;
+  *  - for tools (sbt, CI) and SDKs: the metadata (feature descriptions), read and published at .../metadata;
+  *    a stream of the flags (Server-Sent Events) at /api/sdk/flags?project=...&environment=... */
 object Api:
 
   private val heartbeat = Duration.fromSeconds(15)
 
   private def flags[A](f: FlagService => ZIO[Any, ApiError | Throwable, A]) = ZIO.serviceWithZIO[FlagService](f)
 
+  private val scope: PathCodec[(String, String)] = Root / "api" / "projects" / string("project") / "environments" / string("env")
+
   val routes: Routes[FlagService, Nothing] = Routes(
     Method.GET / "api" / "environments" -> handler { (_: Request) =>
       respond(flags(_.environments))
     },
     Method.POST / "api" / "environments" -> handler { (request: Request) =>
-      respond(body[NewEnvironment](request).flatMap(e => flags(_.createEnvironment(e.name))))
+      respond(body[NewName](request).flatMap(e => flags(_.createEnvironment(e.name))))
     },
-    Method.GET / "api" / "environments" / string("env") / "features" -> handler { (env: String, _: Request) =>
-      respond(flags(_.features(env)))
+    Method.GET / "api" / "projects" -> handler { (_: Request) =>
+      respond(flags(_.projects))
     },
-    Method.GET / "api" / "environments" / string("env") / "services" / string("service") / "features" / string("name") ->
-      handler { (env: String, service: String, name: String, _: Request) =>
-        respond(flags(_.feature(env, service, name)))
-      },
-    Method.DELETE / "api" / "environments" / string("env") / "services" / string("service") / "features" / string("name") ->
-      handler { (env: String, service: String, name: String, _: Request) =>
-        respond(flags(_.deleteFeature(env, service, name)).as(Errors(Nil)))
-      },
-    Method.POST / "api" / "environments" / string("env") / "services" / string("service") / "features" / string("name") /
-      "check-rule" -> handler { (env: String, service: String, name: String, request: Request) =>
-        respond(body[RuleCheck](request).flatMap(check => flags(_.checkRule(env, service, name, check.rule))).map(Errors(_)))
-      },
-    Method.POST / "api" / "environments" / string("env") / "services" / string("service") / "features" / string("name") /
-      "evaluate" -> handler { (env: String, service: String, name: String, request: Request) =>
-        respond(body[Preview](request).flatMap(p => flags(_.evaluate(env, service, name, p.flag, p.context))))
-      },
-    Method.GET / "api" / "environments" / string("env") / "segments" -> handler { (env: String, _: Request) =>
-      respond(flags(_.segments(env)))
+    Method.POST / "api" / "projects" -> handler { (request: Request) =>
+      respond(body[NewName](request).flatMap(p => flags(_.createProject(p.name))))
     },
-    Method.PUT / "api" / "environments" / string("env") / "segments" / string("name") ->
-      handler { (env: String, name: String, request: Request) =>
-        respond(body[Segment](request).flatMap(segment => flags(_.saveSegment(env, name, segment))))
+    Method.GET / scope / "features" -> handler { (project: String, env: String, _: Request) =>
+      respond(flags(_.features(project, env)))
+    },
+    Method.GET / scope / "features" / string("name") -> handler { (project: String, env: String, name: String, _: Request) =>
+      respond(flags(_.feature(project, env, name)))
+    },
+    Method.DELETE / scope / "features" / string("name") -> handler { (project: String, env: String, name: String, _: Request) =>
+      respond(flags(_.deleteFeature(project, env, name)).as(Errors(Nil)))
+    },
+    Method.POST / scope / "features" / string("name") / "check-rule" ->
+      handler { (project: String, env: String, name: String, request: Request) =>
+        respond(body[RuleCheck](request).flatMap(check => flags(_.checkRule(project, env, name, check.rule))).map(Errors(_)))
       },
-    Method.DELETE / "api" / "environments" / string("env") / "segments" / string("name") ->
-      handler { (env: String, name: String, _: Request) =>
-        respond(flags(_.deleteSegment(env, name)).as(Errors(Nil)))
+    Method.POST / scope / "features" / string("name") / "evaluate" ->
+      handler { (project: String, env: String, name: String, request: Request) =>
+        respond(body[Preview](request).flatMap(p => flags(_.evaluate(project, env, name, p.flag, p.context))))
       },
-    Method.PUT / "api" / "environments" / string("env") / "services" / string("service") / "flags" / string("name") ->
-      handler { (env: String, service: String, name: String, request: Request) =>
-        respond(body[FlagConfig](request).flatMap(config => flags(_.save(env, service, name, config))))
-      },
-    Method.DELETE / "api" / "environments" / string("env") / "services" / string("service") / "flags" / string("name") ->
-      handler { (env: String, service: String, name: String, _: Request) =>
-        respond(flags(_.deleteFlag(env, service, name)).as(Errors(Nil)))
-      },
+    Method.PUT / scope / "flags" / string("name") -> handler { (project: String, env: String, name: String, request: Request) =>
+      respond(body[FlagConfig](request).flatMap(config => flags(_.save(project, env, name, config))))
+    },
+    Method.DELETE / scope / "flags" / string("name") -> handler { (project: String, env: String, name: String, _: Request) =>
+      respond(flags(_.deleteFlag(project, env, name)).as(Errors(Nil)))
+    },
+    Method.GET / scope / "segments" -> handler { (project: String, env: String, _: Request) =>
+      respond(flags(_.segments(project, env)))
+    },
+    Method.PUT / scope / "segments" / string("name") -> handler { (project: String, env: String, name: String, request: Request) =>
+      respond(body[Segment](request).flatMap(segment => flags(_.saveSegment(project, env, name, segment))))
+    },
+    Method.DELETE / scope / "segments" / string("name") -> handler { (project: String, env: String, name: String, _: Request) =>
+      respond(flags(_.deleteSegment(project, env, name)).as(Errors(Nil)))
+    },
+    Method.GET / scope / "metadata" -> handler { (project: String, env: String, _: Request) =>
+      respond(flags(_.metadata(project, env)))
+    },
+    Method.POST / scope / "metadata" -> handler { (project: String, env: String, request: Request) =>
+      respond(body[Publication](request).flatMap(p => flags(_.publish(project, env, p))))
+    },
     Method.GET / "api" / "events" -> handler { (_: Request) =>
+      def scoped(project: String, env: String, extra: String = "") =
+        s"""{"project":${project.toJson},"environment":${env.toJson}$extra}"""
       ZIO.serviceWith[FlagService](service =>
         events(service.changeStream.map {
           case Change.Environments           => event("environments", "{}")
-          case Change.Metadata(env, service) => event("change", s"""{"environment":${env.toJson},"service":${service.toJson}}""")
-          case Change.Flags(env, service)    => event("change", s"""{"environment":${env.toJson},"service":${service.toJson}}""")
-          case Change.Segments(env)          => event("change", s"""{"environment":${env.toJson},"segments":true}""")
+          case Change.Projects               => event("projects", "{}")
+          case Change.Metadata(project, env) => event("change", scoped(project, env))
+          case Change.Flags(project, env)    => event("change", scoped(project, env))
+          case Change.Segments(project, env) => event("change", scoped(project, env, ""","segments":true"""))
         })
       )
     },
-    Method.POST / "api" / "sdk" / "metadata" -> handler { (request: Request) =>
-      respond(body[Metadata](request).flatMap(m => flags(_.publish(m.environment, m.service, m.features))).as(Errors(Nil)))
-    },
-    // The flags of one service in one environment: /api/sdk/flags?environment=production&service=shop
+    // The flags of a project in an environment: /api/sdk/flags?project=shop&environment=production
     Method.GET / "api" / "sdk" / "flags" -> handler { (request: Request) =>
-      (request.queryParam("environment"), request.queryParam("service")) match
-        case (Some(env), Some(service)) =>
+      (request.queryParam("project"), request.queryParam("environment")) match
+        case (Some(project), Some(env)) =>
           respond(
-            flags(s => s.existing(env).as(s.flagSnapshots(env, service).map(snapshot => event("flags", snapshot.toJson))))
+            flags(s => s.existing(project, env).as(s.flagSnapshots(project, env).map(snapshot => event("flags", snapshot.toJson))))
           )(using streamResponse)
         case _ =>
           ZIO.succeed(
-            Response.json(Errors(List("The query parameters 'environment' and 'service' are required")).toJson).status(Status.BadRequest)
+            Response.json(Errors(List("The query parameters 'project' and 'environment' are required")).toJson).status(Status.BadRequest)
           )
     }
   )
@@ -150,6 +155,7 @@ object Api:
       {
         case ApiError.NotFound(message) => Response.json(Errors(List(message)).toJson).status(Status.NotFound)
         case ApiError.Invalid(errors)   => Response.json(Errors(errors).toJson).status(Status.BadRequest)
+        case ApiError.Conflict(errors)  => Response.json(Errors(errors).toJson).status(Status.Conflict)
         case e: Throwable               => Response.json(Errors(List(String.valueOf(e.getMessage))).toJson).status(Status.InternalServerError)
       },
       toResponse(_)

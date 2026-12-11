@@ -10,7 +10,7 @@
   import SimpleEditor from './SimpleEditor.svelte'
   import { MODES, fits, reduce, simpler, simplest } from './modes.js'
 
-  let { env, service, name, changes } = $props()
+  let { project, env, name, changes } = $props()
 
   let view = $state(null) // the feature from the server, with its saved flag
   let pending = $state(null) // a newer version from the server, while there are unsaved changes
@@ -27,8 +27,9 @@
   // The editor's mode (modes.js): the one last picked for this flag, if it shows the flag, else the simplest that does
   let mode = $state('basic')
   let downgrade = $state(null) // { mode, config, dropped }: a switch to a simpler mode, waiting for a confirmation
-  const modeKey = () => `flag-mode:${env}/${service}/${name}`
+  const modeKey = () => `flag-mode:${project}/${env}/${name}`
   const type = $derived(view?.description.variation.type)
+
 
   const normalized = (config) => JSON.stringify(stripEmpty(config))
   const dirty = $derived(draft !== null && normalized(draft) !== original)
@@ -42,7 +43,7 @@
 
   async function load() {
     try {
-      const [fresh, allSegments] = await Promise.all([api.feature(env, service, name), api.segments(env)])
+      const [fresh, allSegments] = await Promise.all([api.feature(project, env, name), api.segments(project, env)])
       segments = allSegments
       loadError = null
       if (view && dirty && fresh.flag?.version !== view.flag?.version) pending = fresh
@@ -63,7 +64,9 @@
       generation++
       const type = fresh.description.variation.type
       const picked = localStorage.getItem(modeKey())
-      mode = picked && fits(config, picked, type) ? picked : simplest(config, type)
+      // A mode stored by an older UI (A/B) is not one any more
+      const known = MODES.some((m) => m.id === picked)
+      mode = known && fits(config, picked, type) ? picked : simplest(config, type)
       downgrade = null
     }
     original = fresh.flag ? normalized(fresh.flag.config) : normalized(draft)
@@ -79,7 +82,7 @@
     saving = true
     saveErrors = []
     try {
-      apply(await api.saveFlag(env, service, name, stripEmpty(draft)))
+      apply(await api.saveFlag(project, env, name, stripEmpty(draft)))
       flash(`Saved: apps in ${env} get it now`)
     } catch (e) {
       saveErrors = e.errors
@@ -89,11 +92,11 @@
   }
 
   async function deleteFlag() {
-    if (!confirm(`Delete the flag of ${service} / ${name} in ${env}? Its apps will serve the default again.`)) return
+    if (!confirm(`Delete the flag of ${name} in ${env}? Apps will serve the fallback in the code again.`)) return
     try {
-      await api.deleteFlag(env, service, name)
+      await api.deleteFlag(project, env, name)
       draft = null
-      apply(await api.feature(env, service, name))
+      apply(await api.feature(project, env, name))
       flash('Flag deleted')
     } catch (e) {
       saveErrors = e.errors
@@ -101,10 +104,10 @@
   }
 
   async function deleteFeature() {
-    if (!confirm(`Delete the feature ${service} / ${name} and its flag in ${env}? An app that still has it publishes it again when it starts.`)) return
+    if (!confirm(`Delete the feature ${name} and its flag in ${env}? Publishing it again brings it back, without a flag.`)) return
     try {
-      await api.deleteFeature(env, service, name)
-      location.hash = listHash(env)
+      await api.deleteFeature(project, env, name)
+      location.hash = listHash(project, env)
     } catch (e) {
       saveErrors = e.errors
     }
@@ -147,14 +150,14 @@
 </script>
 
 {#if loadError && !view}
-  <a href={listHash(env)}>← Features</a>
+  <a href={listHash(project, env)}>← Features</a>
   <div class="alert error">{loadError}</div>
 {:else if !view || !draft}
   <p class="muted">Loading…</p>
 {:else}
   <div class="toolbar">
-    <a href={listHash(env)} class="back">← Features</a>
-    <h1><span class="service">{service}</span><span class="sep">/</span>{name}</h1>
+    <a href={listHash(project, env)} class="back">← Features</a>
+    <h1>{name}</h1>
     <span class="tag">{view.description.variation.type}</span>
     <span class="env-chip" class:production={env.startsWith('prod')}>{env}</span>
     <div class="spacer"></div>
@@ -187,23 +190,41 @@
   {#if view.problems.length}
     <div class="alert warn">
       <b>The saved flag does not fit the feature as the code now publishes it.</b> Apps keep serving the last
-      valid version (or the default). Fix and save it:
+      valid version (or the fallback). Fix and save it:
       <ul>{#each view.problems as p}<li>{p}</li>{/each}</ul>
     </div>
   {/if}
   {#if view.removedAt}
     <div class="alert warn">
-      <b>Not in the code any more.</b> {service} last published this feature {ago(view.publishedAt)}; since
-      {new Date(view.removedAt).toLocaleString()} it publishes its features without it. Delete it (below) if it is gone
-      for good.
+      <b>Not in the code any more.</b> It was last published {ago(view.publishedAt)}; since
+      {new Date(view.removedAt).toLocaleString()} the publication of all the features of {project} (featuresPublish
+      --prune) has not had it. Delete it (below) if it is gone for good.
     </div>
   {/if}
   {#if !view.flag}
     <div class="alert info">
-      This feature has no flag in {env}: its apps serve its default, <code>{formatValue(view.description.variation.default)}</code>.
+      This feature has no flag in {env}: its apps serve its fallback in the code, <code>{formatValue(view.description.variation.fallback)}</code>.
       Set it up and create the flag.
     </div>
   {/if}
+
+  <!-- What the switch means: when off, everyone gets one variation, whatever is set up below -->
+  <div class="status-line" class:off={!draft.on}>
+    <span class="state">{draft.on ? 'On' : 'Off'}</span>
+    {#if draft.on}
+      <span>Serves what is set up below. When turned off, everyone gets</span>
+    {:else}
+      <span>Everyone gets</span>
+    {/if}
+    {#if mode === 'basic' && type === 'boolean'}
+      <code>false</code>
+    {:else}
+      <select bind:value={draft.offVariation} title="What the flag serves when it is off">
+        {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
+      </select>
+    {/if}
+    {#if !draft.on}<span class="muted">(the off variation)</span>{/if}
+  </div>
 
   <div class="modes">
     <div class="segmented">
@@ -233,30 +254,36 @@
       {#if view.description.variation.type === 'boolean'}
         <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>.</p>
       {:else if view.description.variation.type === 'enum'}
-        <p class="muted">An enum: it serves one of the values the code has, the default outlined.</p>
+        <p class="muted">An enum: it serves one of the values the code has, the fallback outlined.</p>
       {:else}
         <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>.</p>
       {/if}
       <VariationsEditor bind:config={draft} type={view.description.variation.type}
-        values={view.description.variation.values} fallback={view.description.variation.default} />
+        values={view.description.variation.values} fallback={view.description.variation.fallback} />
     </section>
 
-    {#if mode !== 'advanced'}
-      <section class="card" class:dimmed={!draft.on}>
-        <h2>{mode === 'ab' ? 'A/B test' : 'Who gets it'}</h2>
-        <SimpleEditor bind:config={draft} {mode} {type} {env} {service} feature={name} {fields} {segments}
+    {#if !draft.on}
+      <div class="alert info">
+        <b>The flag is off:</b> nothing below applies until you turn it on. Set it up, check it in Try it, then turn
+        it on and save.
+      </div>
+    {/if}
+
+    {#if mode === 'basic'}
+      <section class="card">
+        <SimpleEditor bind:config={draft} {type} {project} {env} feature={name} {fields} {segments}
           nextKey={() => nextKey++} />
       </section>
     {:else}
-    <section class="card" class:dimmed={!draft.on}>
+    <section class="card">
       <h2>Individual targets</h2>
       <p class="muted">Contexts listed here get their variation, whatever the rules.</p>
       {#key draft.variations.length}
-        <TargetsEditor bind:config={draft} {fields} />
+        <TargetsEditor bind:config={draft} {fields} {type} />
       {/key}
     </section>
 
-    <section class="card" class:dimmed={!draft.on}>
+    <section class="card">
       <h2>Rules</h2>
       <p class="muted">Checked in order: the first rule that matches decides what is served.</p>
       {#each draft.rules as rule, i (rule._key)}
@@ -264,11 +291,12 @@
           bind:rule={draft.rules[i]}
           index={i}
           count={draft.rules.length}
+          {project}
           {env}
-          {service}
           feature={name}
           {fields}
           variations={draft.variations}
+          {type}
           {segments}
           onmove={(by) => move(i, by)}
           onremove={() => draft.rules.splice(i, 1)}
@@ -277,22 +305,12 @@
       <button onclick={addRule}>+ Add rule</button>
     </section>
 
-    <section class="card" class:dimmed={!draft.on}>
+    <section class="card">
       <h2>Default rule</h2>
       <p class="muted">Served when the flag is on and no rule matches.</p>
       <div class="serve-line">
         <span class="label">Serve</span>
-        <ServeEditor bind:serve={draft.fallthrough} variations={draft.variations} {fields} />
-      </div>
-    </section>
-
-    <section class="card" class:dimmed={draft.on}>
-      <h2>When off</h2>
-      <div class="serve-line">
-        <span class="label">Serve</span>
-        <select bind:value={draft.offVariation}>
-          {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i)}</option>{/each}
-        </select>
+        <ServeEditor bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} />
       </div>
     </section>
     {/if}
@@ -301,7 +319,7 @@
   <section class="card">
     <h2>Try it</h2>
     <p class="muted">Type a context to see what this flag, as edited here (saved or not), serves for it, and why.</p>
-    <PreviewPanel {env} {service} {name} {fields} config={draft} />
+    <PreviewPanel {project} {env} {name} {fields} {type} config={draft} />
   </section>
 
   <section class="card">

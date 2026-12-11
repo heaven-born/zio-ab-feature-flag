@@ -7,137 +7,142 @@ import zio.{Task, ZLayer}
 import java.sql.{Connection, PreparedStatement, ResultSet}
 import scala.collection.mutable.ListBuffer
 
-final case class StoredFeature(service: String, description: FeatureDescription, publishedAt: String, removedAt: Option[String])
-final case class StoredFlag(service: String, config: FlagConfig, version: Long, updatedAt: String)
+final case class StoredFeature(description: FeatureDescription, publishedAt: String, removedAt: Option[String])
+final case class StoredFlag(config: FlagConfig, version: Long, updatedAt: String)
 
-/** Environments; features (as SDKs publish them) and flags (as the UI saves them), as JSON in Postgres.
-  * A feature or flag is identified by environment, service and feature name. */
+/** Projects and environments; features (as published), flags (as the UI saves them) and segments, as JSON in
+  * Postgres. Features, flags and segments belong to a project and an environment. */
 final class FlagRepository(db: Db):
 
-  def environments: Task[List[String]] =
-    db.transaction(c => rows(c.prepareStatement("select name from environments order by position, name"))(_.getString(1)))
+  def environments: Task[List[String]] = names("environments")
 
-  def createEnvironment(name: String): Task[Boolean] =
+  def createEnvironment(name: String): Task[Boolean] = create("environments", name)
+
+  def projects: Task[List[String]] = names("projects")
+
+  def createProject(name: String): Task[Boolean] = create("projects", name)
+
+  /** Writes these descriptions of features of the project: they are in the code (again). Marks the project's features
+    * not named in `keep`, if given, as removed from the code; the names marked. */
+  def publish(project: String, environment: String, features: List[FeatureDescription], keep: Option[List[String]]): Task[List[String]] =
     db.transaction { c =>
       val statement = c.prepareStatement(
-        """insert into environments (name, position)
-          |select ?, coalesce(max(position), 0) + 1 from environments
-          |on conflict (name) do nothing""".stripMargin
-      )
-      statement.setString(1, name)
-      statement.executeUpdate() > 0
-    }
-
-  def publish(environment: String, service: String, features: List[FeatureDescription]): Task[Unit] =
-    db.transaction { c =>
-      val statement = c.prepareStatement(
-        """insert into features (environment, service, name, description, published_at) values (?, ?, ?, ?::jsonb, now())
-          |on conflict (environment, service, name) do update
+        """insert into features (project, environment, name, description, published_at) values (?, ?, ?, ?::jsonb, now())
+          |on conflict (environment, project, name) do update
           |set description = excluded.description, published_at = now(), removed_at = null""".stripMargin
       )
       features.foreach { feature =>
-        statement.setString(1, environment)
-        statement.setString(2, service)
+        statement.setString(1, project)
+        statement.setString(2, environment)
         statement.setString(3, feature.feature)
         statement.setString(4, feature.toJson)
         statement.addBatch()
       }
       statement.executeBatch()
-      // The features this publication no longer has are not in the code any more
-      val removed = c.prepareStatement(
-        """update features set removed_at = now()
-          |where environment = ? and service = ? and removed_at is null and not (name = any (?))""".stripMargin
-      )
-      removed.setString(1, environment)
-      removed.setString(2, service)
-      removed.setArray(3, c.createArrayOf("text", features.map(_.feature).toArray))
-      removed.executeUpdate()
+      keep match
+        case None => Nil
+        case Some(names) =>
+          val removed = c.prepareStatement(
+            """update features set removed_at = now()
+              |where project = ? and environment = ? and removed_at is null and not (name = any (?))
+              |returning name""".stripMargin
+          )
+          removed.setString(1, project)
+          removed.setString(2, environment)
+          removed.setArray(3, c.createArrayOf("text", names.toArray))
+          rows(removed)(_.getString(1))
     }
 
-  def features(environment: String): Task[List[StoredFeature]] =
+  def features(project: String, environment: String): Task[List[StoredFeature]] =
     db.transaction { c =>
       val statement = c.prepareStatement(
-        """select service, description::text, published_at, removed_at from features
-          |where environment = ? order by service, name""".stripMargin
+        """select description::text, published_at, removed_at from features
+          |where project = ? and environment = ? order by name""".stripMargin
       )
-      statement.setString(1, environment)
+      statement.setString(1, project)
+      statement.setString(2, environment)
       rows(statement) { r =>
         StoredFeature(
-          r.getString(1),
-          decode[FeatureDescription](r.getString(2)),
-          r.getTimestamp(3).toInstant.toString,
-          Option(r.getTimestamp(4)).map(_.toInstant.toString)
+          decode[FeatureDescription](r.getString(1)),
+          r.getTimestamp(2).toInstant.toString,
+          Option(r.getTimestamp(3)).map(_.toInstant.toString)
         )
       }
     }
 
-  def flags(environment: String): Task[List[StoredFlag]] =
-    db.transaction { c =>
-      val statement = c.prepareStatement(s"$selectFlags where environment = ? order by service, feature")
-      statement.setString(1, environment)
-      readFlags(statement)
-    }
-
-  def flags(environment: String, service: String): Task[List[StoredFlag]] =
-    db.transaction { c =>
-      val statement = c.prepareStatement(s"$selectFlags where environment = ? and service = ? order by feature")
-      statement.setString(1, environment)
-      statement.setString(2, service)
-      readFlags(statement)
-    }
-
-  /** Saves the flag of a feature of the service in the environment, as the next version. */
-  def save(environment: String, service: String, config: FlagConfig): Task[Unit] =
+  def flags(project: String, environment: String): Task[List[StoredFlag]] =
     db.transaction { c =>
       val statement = c.prepareStatement(
-        """insert into flags (environment, service, feature, config, version, updated_at) values (?, ?, ?, ?::jsonb, 1, now())
-          |on conflict (environment, service, feature) do update
+        "select config::text, version, updated_at from flags where project = ? and environment = ? order by feature"
+      )
+      statement.setString(1, project)
+      statement.setString(2, environment)
+      rows(statement) { r =>
+        StoredFlag(decode[FlagConfig](r.getString(1)), r.getLong(2), r.getTimestamp(3).toInstant.toString)
+      }
+    }
+
+  /** Saves the flag of a feature of the project in the environment, as the next version. */
+  def save(project: String, environment: String, config: FlagConfig): Task[Unit] =
+    db.transaction { c =>
+      val statement = c.prepareStatement(
+        """insert into flags (project, environment, feature, config, version, updated_at) values (?, ?, ?, ?::jsonb, 1, now())
+          |on conflict (environment, project, feature) do update
           |set config = excluded.config, version = flags.version + 1, updated_at = now()""".stripMargin
       )
-      statement.setString(1, environment)
-      statement.setString(2, service)
+      statement.setString(1, project)
+      statement.setString(2, environment)
       statement.setString(3, config.feature)
       statement.setString(4, config.toJson)
       statement.executeUpdate()
     }
 
-  def deleteFlag(environment: String, service: String, feature: String): Task[Boolean] =
-    db.transaction(c => delete(c, "delete from flags where environment = ? and service = ? and feature = ?", environment, service, feature))
+  def deleteFlag(project: String, environment: String, feature: String): Task[Boolean] =
+    db.transaction(c => delete(c, "delete from flags where project = ? and environment = ? and feature = ?", project, environment, feature))
 
-  /** Deletes a feature (no longer in the service's code) and its flag, in one environment. */
-  def deleteFeature(environment: String, service: String, name: String): Task[Boolean] =
+  /** Deletes a feature (no longer in the code) and its flag, in one environment. */
+  def deleteFeature(project: String, environment: String, name: String): Task[Boolean] =
     db.transaction { c =>
-      delete(c, "delete from flags where environment = ? and service = ? and feature = ?", environment, service, name)
-      delete(c, "delete from features where environment = ? and service = ? and name = ?", environment, service, name)
+      delete(c, "delete from flags where project = ? and environment = ? and feature = ?", project, environment, name)
+      delete(c, "delete from features where project = ? and environment = ? and name = ?", project, environment, name)
     }
 
-  def segments(environment: String): Task[List[Segment]] =
+  def segments(project: String, environment: String): Task[List[Segment]] =
     db.transaction { c =>
-      val statement = c.prepareStatement("select segment::text from segments where environment = ? order by name")
-      statement.setString(1, environment)
+      val statement = c.prepareStatement("select segment::text from segments where project = ? and environment = ? order by name")
+      statement.setString(1, project)
+      statement.setString(2, environment)
       rows(statement)(r => decode[Segment](r.getString(1)))
     }
 
-  def saveSegment(environment: String, segment: Segment): Task[Unit] =
+  def saveSegment(project: String, environment: String, segment: Segment): Task[Unit] =
     db.transaction { c =>
       val statement = c.prepareStatement(
-        """insert into segments (environment, name, segment, updated_at) values (?, ?, ?::jsonb, now())
-          |on conflict (environment, name) do update set segment = excluded.segment, updated_at = now()""".stripMargin
+        """insert into segments (project, environment, name, segment, updated_at) values (?, ?, ?, ?::jsonb, now())
+          |on conflict (project, environment, name) do update set segment = excluded.segment, updated_at = now()""".stripMargin
       )
-      statement.setString(1, environment)
-      statement.setString(2, segment.name)
-      statement.setString(3, segment.toJson)
+      statement.setString(1, project)
+      statement.setString(2, environment)
+      statement.setString(3, segment.name)
+      statement.setString(4, segment.toJson)
       statement.executeUpdate()
     }
 
-  def deleteSegment(environment: String, name: String): Task[Boolean] =
-    db.transaction(c => delete(c, "delete from segments where environment = ? and name = ?", environment, name))
+  def deleteSegment(project: String, environment: String, name: String): Task[Boolean] =
+    db.transaction(c => delete(c, "delete from segments where project = ? and environment = ? and name = ?", project, environment, name))
 
-  private val selectFlags = "select service, config::text, version, updated_at from flags"
+  private def names(table: String): Task[List[String]] =
+    db.transaction(c => rows(c.prepareStatement(s"select name from $table order by position, name"))(_.getString(1)))
 
-  private def readFlags(statement: PreparedStatement): List[StoredFlag] =
-    rows(statement) { r =>
-      StoredFlag(r.getString(1), decode[FlagConfig](r.getString(2)), r.getLong(3), r.getTimestamp(4).toInstant.toString)
+  private def create(table: String, name: String): Task[Boolean] =
+    db.transaction { c =>
+      val statement = c.prepareStatement(
+        s"""insert into $table (name, position)
+           |select ?, coalesce(max(position), 0) + 1 from $table
+           |on conflict (name) do nothing""".stripMargin
+      )
+      statement.setString(1, name)
+      statement.executeUpdate() > 0
     }
 
   private def delete(c: Connection, sql: String, parameters: String*): Boolean =

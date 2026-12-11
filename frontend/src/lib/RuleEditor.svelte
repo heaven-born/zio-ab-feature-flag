@@ -6,7 +6,7 @@
   import ServeEditor from './ServeEditor.svelte'
 
   let {
-    rule = $bindable(), index = 0, count = 1, env, service, feature, fields, variations, segments, onmove, onremove,
+    rule = $bindable(), index = 0, count = 1, project, env, feature, fields, variations, type, segments, onmove, onremove,
     bare = false // only the conditions: no title, moving, removing or serve
   } = $props()
 
@@ -44,7 +44,7 @@
     check = { state: 'checking', errors: [] }
     const timer = setTimeout(async () => {
       try {
-        const result = await api.checkRule(env, service, feature, text)
+        const result = await api.checkRule(project, env, feature, text)
         if (rule.rule === text) check = result.errors.length ? { state: 'error', errors: result.errors } : { state: 'ok', errors: [] }
       } catch (e) {
         if (rule.rule === text) check = { state: 'error', errors: e.errors }
@@ -87,9 +87,13 @@
 
 <div class="rule" class:bare>
   <div class="rule-head">
-    {#if !bare}<b>Rule {index + 1}</b>{/if}
+    {#if !bare}
+      <b>Rule {index + 1}</b>
+      <span class="serve-label">Serve</span>
+      <ServeEditor bind:serve={rule} {variations} {fields} {type} />
+    {/if}
     <span class="check {check.state}">
-      {#if check.state === 'ok'}✓ valid{:else if check.state === 'checking'}checking…{:else if check.state === 'empty'}add a condition{:else if check.state === 'error'}✕ invalid{/if}
+      <!-- In the builder a valid rule needs no mark; problems still show -->{#if check.state === 'ok'}{#if mode !== 'builder'}✓ valid{/if}{:else if check.state === 'checking'}checking…{:else if check.state === 'empty'}add a condition{:else if check.state === 'error'}✕ invalid{/if}
     </span>
     <div class="spacer"></div>
     <div class="segmented">
@@ -176,10 +180,4 @@
     <ul class="field-error">{#each check.errors as e}<li>{e}</li>{/each}</ul>
   {/if}
 
-  {#if !bare}
-    <div class="serve-line">
-      <span class="label">Serve</span>
-      <ServeEditor bind:serve={rule} {variations} {fields} />
-    </div>
-  {/if}
 </div>

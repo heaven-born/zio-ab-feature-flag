@@ -2,7 +2,7 @@
   import { api } from './api.js'
 
   /** The segments of an environment: named groups of contexts of one kind, by key, used by rules as `segment "name"`. */
-  let { env, changes } = $props()
+  let { project, env, changes } = $props()
 
   let segments = $state(null)
   let kinds = $state([]) // kinds with a key attribute, from the features of the environment
@@ -16,7 +16,7 @@
 
   async function load() {
     try {
-      const [all, features] = await Promise.all([api.segments(env), api.features(env)])
+      const [all, features] = await Promise.all([api.segments(project, env), api.features(project, env)])
       segments = all
       kinds = [...new Set(features.flatMap((f) => f.description.fields.filter((x) => x.key).map((x) => x.kind)))].sort()
       error = null
@@ -36,7 +36,7 @@
   async function save() {
     const segment = { name: editing.name.trim(), kind: editing.kind.trim(), description: editing.description, values: values(editing.text) }
     try {
-      segments = await api.saveSegment(env, segment)
+      segments = await api.saveSegment(project, env, segment)
       editing = null
     } catch (e) {
       editing.errors = e.errors
@@ -46,7 +46,7 @@
   async function remove(segment) {
     if (!confirm(`Delete segment ${segment.name} in ${env}?`)) return
     try {
-      await api.deleteSegment(env, segment.name)
+      await api.deleteSegment(project, env, segment.name)
       editing = null
       await load()
     } catch (e) {
@@ -57,13 +57,13 @@
 </script>
 
 <div class="page-head">
-  <h1>Segments <span class="muted env-title">in {env}</span></h1>
+  <h1>Segments <span class="muted env-title">of {project} in {env}</span></h1>
   <div class="spacer"></div>
   <button class="primary" onclick={() => edit(null)} disabled={editing?.isNew}>+ New segment</button>
 </div>
 <p class="muted">
   Named groups of contexts of one kind, by their key: beta testers, staff. A rule uses one as <code>segment "name"</code>;
-  every flag of every service in {env} can.
+  every flag of {project} in {env} can.
 </p>
 
 {#if error}<div class="alert error">{error}</div>{/if}
@@ -100,7 +100,7 @@
 {#if segments === null && !error}
   <p class="muted">Loading…</p>
 {:else if segments && segments.length === 0 && !editing}
-  <div class="empty"><h2>No segments in {env} yet</h2><p>Create one to reuse a group of contexts in rules.</p></div>
+  <div class="empty"><h2>No segments of {project} in {env} yet</h2><p>Create one to reuse a group of contexts in rules.</p></div>
 {:else if segments}
   <table class="features">
     <thead><tr><th>Segment</th><th>Kind</th><th>Keys</th><th>Description</th></tr></thead>

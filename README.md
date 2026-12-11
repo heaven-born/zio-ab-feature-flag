@@ -7,7 +7,7 @@ Type-safe feature flags and experiments for Scala 3 / ZIO, in the style of Launc
 | `scala-rules-validator` | The rule language, feature descriptions, flag configs and `FlagChecker`: shared by the SDK and the server |
 | `scala-zio-sdk` | The SDK: typed features, `variation` / `variationDetail`, compiled rules, `RemoteFlags` (live flags from the server) |
 | `scala-zio-sdk-example` | Example apps: `Main` (flags from a JSON string), `LiveMain` (flags from the server, live) |
-| `backend` | The flag server (ZIO HTTP + Postgres): metadata from SDKs, flags from the UI, streamed to SDKs |
+| `backend` | The flag server (ZIO HTTP + Postgres): feature metadata published by the sbt tasks, flags from the UI, streamed to SDKs |
 | `frontend` | The UI (Svelte): features, flags, rules, rollouts |
 
 ## Running everything
@@ -27,6 +27,10 @@ npm --prefix frontend install && npm --prefix frontend run dev
 ```
 
 ```bash
+sbt "zioSdkExample/featuresPublish development" "zioSdkExample/featuresPublish production"
+```
+
+```bash
 FLAGS_ENV=development sbt "zioSdkExample/runMain org.bvakulenko.zio.abff.example.LiveMain"
 ```
 
@@ -38,14 +42,20 @@ FLAGS_ENV=production sbt "zioSdkExample/runMain org.bvakulenko.zio.abff.example.
 - **The backend** runs on http://localhost:8080. Settings come from `PORT`, `DB_URL`, `DB_USER` and `DB_PASSWORD`.
 - **The database schema** comes from the Flyway migrations in `backend/src/main/resources/db/migration`, applied when the backend starts. To change it, add `V2__...sql` and so on: never edit a migration that has already been applied.
 - **The UI** runs on http://localhost:5173 and proxies `/api` to the backend.
-- **The example app** publishes its features at startup, so they appear in the UI. When you save a flag, the app prints what it now serves.
-- **If the backend is down**, the app keeps the last flags it received (or the defaults) and reconnects with a backoff.
+- **The example's features** are published by `featuresPublish` (see [Feature metadata](#feature-metadata)), so they appear in the UI. When you save a flag, the app prints what it now serves.
+- **If the backend is down**, the app keeps the last flags it received (or the fallbacks) and reconnects with a backoff.
 
-## Environments
+## Projects and environments
 
-Every environment (`development` and `production` to start with; add more in the UI's environment switcher) has its
-own features and flags. Features are per environment too, because each environment runs its own version of the code.
-An SDK names its environment in `RemoteConfig.environment`; the server refuses environments that were not created.
+A **project** holds the features of a product, with their flags and segments, whichever apps use them: several apps
+(microservices, say) may use the features of one project, and then get the same flags. Pick it in the UI's project
+switcher, next to the environment; create one there too.
+
+Every **environment** (`development` and `production` to start with) has its own features, flags and segments in each
+project. Features are per environment too, because each environment runs its own version of the code.
+
+An app names both in `RemoteConfig(baseUrl, project, environment)`. The server refuses projects and environments that
+were not created in the UI.
 
 ## Flags
 
@@ -57,6 +67,11 @@ The UI configures a flag and the server checks it. The SDK then evaluates it in 
 3. **Rules**, in order: the first that matches serves a variation or a percentage rollout.
 4. **The default rule** (fallthrough): a variation or a rollout.
 
+When the flag cannot be evaluated (there is no flag, it does not fit the feature, or no flags have come yet), the SDK
+serves the feature's **fallback**, given in the code with each feature:
+`case NewCheckout extends ShopFeatures[Customer, Boolean](false)`. Make it the safe value: what the code should do if
+the flag system is down. The off variation and the default rule are set in the UI, per environment.
+
 ### Variation types
 
 A feature serves `Boolean`, `String`, `Int`, `Double`, an enum, or any type with a zio-json `JsonCodec` (as JSON).
@@ -67,7 +82,7 @@ enum Recommender derives VariationType:
   case Off, Popular, Personal
 ```
 
-Its values are the names of its cases. The SDK publishes them with the feature, the UI offers exactly them (like
+Its values are the names of its cases. They are published with the feature, the UI offers exactly them (like
 `false` and `true` for a boolean), and the server refuses any other value.
 
 ### Rules
@@ -82,22 +97,57 @@ Its values are the names of its cases. The SDK publishes them with the feature, 
 | Segments | `segment "staff"` |
 | Combining | `and`, `or`, parentheses |
 
-A **segment** is a named group of contexts of one kind, listed by key. You create segments per environment on the UI's
-Segments page, and every service's flags in that environment can use them. A segment that a flag still uses cannot be
+A **segment** is a named group of contexts of one kind, listed by key. You create segments per project and environment
+on the UI's Segments page, and every flag of the project in that environment can use them. A segment that a flag still uses cannot be
 deleted.
+
+## Feature metadata
+
+The server shows a feature in the UI, and checks its flags, against its description: the variation type, the
+fallback, the enum values and the fields of its context. The descriptions come from the code (`FeatureSchemas`), and
+are published on purpose, not when the app starts. Then a feature can be set up before the code that uses it is
+deployed, and deploys do not change what the UI shows.
+
+The code that declares features names their project, for the tools:
+
+```scala
+object ShopManifest extends ProjectManifest("shop"):
+  def descriptions = FeatureSchemas[ShopFeatures, RequestInfo].descriptions
+```
+
+and its project gets the sbt tasks with `.settings(featureTasks("org.bvakulenko.zio.abff.example.ShopManifest"))`:
+
+| | |
+|---|---|
+| `featuresGenerate [Feature ...]` | Writes the descriptions of all features, or of the named ones, to `features/<project>/<Feature>.json`. Commit them: the PR shows what changes for the flags. Generating all deletes the files of features the code no longer has |
+| `featuresPublish <environment> [Feature ...]` | Publishes the files of all features, or of the named ones, to the environment at `FLAGS_URL` (`http://localhost:8080` by default). A feature the server already has, described otherwise, fails the publication and nothing is written |
+| `featuresPublish <environment> --override ...` | Replaces the server's descriptions instead. It lists the flags that no longer fit |
+| `featuresPublish <environment> --prune` | With all features: marks the project's features without a file as "not in code". When several code bases publish to one project, only one that has all of its features may prune |
+
+A feature the server has with the same description is left as it is, so publishing again is harmless. The tasks
+warn when the files differ from the code.
+
+From code, the same with `FeatureManifest` (`of`, `select`, `write`, `read`) and `MetadataClient` (`fetch`,
+`publish`, `check`).
+
+**At startup**, `RemoteFlags` checks the server's descriptions of the project's features against the code. If the
+server has something the code does not (another variation type, an enum value, a field or its type), the layer fails
+with `IncompatibleFeatures` and the app does not start. Features the server does not have are logged: they serve their
+fallbacks. If the server cannot be reached at startup, the check runs when it connects, and a misfit is logged.
+`RemoteConfig.checkFeatures = false` turns the check off.
 
 ### In the UI
 
 - **Try it**: the flag editor evaluates the flag as you edit it, saved or not, for a context you type in. It shows the
   variation and the reason.
-- **Removed features**: a feature that its service no longer publishes is marked "not in code". It keeps its flag until
-  you delete it.
+- **Removed features**: a feature that `featuresPublish --prune` no longer has is marked "not in code". It keeps its
+  flag until you delete it.
 
 ### When the server is down
 
 `RemoteFlags.layer` needs a `FlagCache`: where the SDK keeps the last flags it received. When a service starts while
-the flag server is down, it serves those flags instead of the defaults until it connects. The SDK has no storage of its
-own. Implement `FlagCache` (`load` and `save` of `CachedFlags` by environment and service) on a file, Redis or
+the flag server is down, it serves those flags instead of the fallbacks until it connects. The SDK has no storage of its
+own. Implement `FlagCache` (`load` and `save` of `CachedFlags` by project and environment) on a file, Redis or
 anything else, and provide its layer. `FlagCache.none` means no cache. A cache that fails or takes longer than
 `RemoteConfig.cacheTimeout` is logged and skipped: it never stops the service.
 
@@ -108,23 +158,25 @@ no server and no JSON:
 
 - `set(NewCheckout, true)` sets the value for everyone;
 - `set(Layout, "grid", "bob")` sets it for the contexts with those keys;
-- `clear(NewCheckout)` returns the feature to its default.
+- `clear(NewCheckout)` returns the feature to its fallback.
 
 ## API
 
-Features and flags belong to a service: the SDK publishes them with `RemoteConfig.service`, so two services may have
-features of the same name. The UI shows them as `service / feature`.
+Features, flags, segments and metadata belong to a project in an environment, under
+`/api/projects/{project}/environments/{env}` (written `…` below).
 
 | | |
 |---|---|
-| `POST /api/sdk/metadata` | An SDK publishes `{environment, service, features: [FeatureDescription]}` |
-| `GET /api/sdk/flags?environment=...&service=...` | Server-Sent Events. An `event: flags` with `{flags, segments}` for the service in the environment, sent on connect and after every change. A heartbeat comment every 15 s |
+| `GET /api/projects`, `POST /api/projects` | Lists the projects, or creates one from `{name}` |
 | `GET /api/environments`, `POST /api/environments` | Lists the environments, or creates one from `{name}` |
-| `GET /api/environments/{env}/features` | The features of every service in the environment, each with its flag and the problems of a flag the current metadata no longer fits |
-| `GET /api/environments/{env}/services/{service}/features/{name}` | One feature |
-| `POST /api/environments/{env}/services/{service}/features/{name}/check-rule` | `{rule}` → `{errors}`. Used for live rule checks in the UI |
-| `PUT /api/environments/{env}/services/{service}/flags/{name}` | Saves a flag after checking it with `FlagChecker`. Invalid flags get a 400 with `{errors}` |
-| `DELETE /api/environments/{env}/services/{service}/flags/{name}`, `DELETE .../features/{name}` | Deletes a flag, or a feature together with its flag |
-| `POST /api/environments/{env}/services/{service}/features/{name}/evaluate` | `{flag, context}` → `{variation, value, reason, ruleIndex, inExperiment}`: a preview |
-| `GET /api/environments/{env}/segments`, `PUT/DELETE .../segments/{name}` | Segments of the environment. A segment that a flag uses cannot be deleted |
-| `GET /api/events` | Server-Sent Events for the UI: `event: change` with `{environment, service}`, and `event: environments` |
+| `GET …/metadata` | The project's feature descriptions in the environment (those still in the code) |
+| `POST …/metadata` | Publishes `{features, mode: "fail" \| "override", prune}` → `{created, updated, unchanged, removed, problems}`. 409 in fail mode for a feature described otherwise |
+| `GET /api/sdk/flags?project=...&environment=...` | Server-Sent Events. An `event: flags` with `{flags, segments}` of the project in the environment, sent on connect and after every change. A heartbeat comment every 15 s |
+| `GET …/features` | The features, each with its flag and the problems of a flag the current metadata no longer fits |
+| `GET …/features/{name}` | One feature |
+| `POST …/features/{name}/check-rule` | `{rule}` → `{errors}`. Used for live rule checks in the UI |
+| `POST …/features/{name}/evaluate` | `{flag, context}` → `{variation, value, reason, ruleIndex, inExperiment}`: a preview |
+| `PUT …/flags/{name}` | Saves a flag after checking it with `FlagChecker`. Invalid flags get a 400 with `{errors}` |
+| `DELETE …/flags/{name}`, `DELETE …/features/{name}` | Deletes a flag, or a feature together with its flag |
+| `GET …/segments`, `PUT/DELETE …/segments/{name}` | Segments. A segment that a flag uses cannot be deleted |
+| `GET /api/events` | Server-Sent Events for the UI: `event: change` with `{project, environment}`, `event: projects`, `event: environments` |

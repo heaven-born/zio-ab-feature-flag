@@ -14,33 +14,33 @@ object CachedFlags:
   given JsonCodec[CachedFlags] = DeriveJsonCodec.gen
 
 /** Where RemoteFlags keeps the last flags it received, so that a service started while the flag server is down
-  * serves them instead of the defaults: a file, Redis, a database... Provide one as a layer:
+  * serves them instead of the fallbacks: a file, Redis, a database... Provide one as a layer:
   * {{{
   * RemoteFlags.layer[ShopFeatures, RequestInfo](config)  // needs FeatureSchemas and a FlagCache
   *   ... .provide(..., FlagCache.none)                   // or a layer of your FlagCache
   * }}}
   * RemoteFlags:
-  *  - loads the entry of its environment and service when its layer is built, before connecting; flags from the
+  *  - loads the entry of its project and environment when its layer is built, before connecting; flags from the
   *    server replace the cached ones as soon as they come;
   *  - saves every snapshot it receives (on connection and on every change);
   *  - never fails because of the cache: an error or a call longer than RemoteConfig.cacheTimeout is logged, and the
   *    service goes on (without cached flags, or without saving them).
-  * Several services and environments may share one cache: entries are keyed by both. Cached flags are compiled like
+  * Several projects and environments may share one cache: entries are keyed by both. Cached flags are compiled like
   * flags from the server, so an entry written by another version of the code is fine: flags that no longer fit are
-  * skipped (the defaults are served for them). */
+  * skipped (the fallbacks are served for them). */
 trait FlagCache:
 
-  /** The entry of the service in the environment, if any. */
-  def load(environment: String, service: String): Task[Option[CachedFlags]]
+  /** The entry of the project in the environment, if any. */
+  def load(project: String, environment: String): Task[Option[CachedFlags]]
 
-  /** Replaces the entry of the service in the environment. */
-  def save(environment: String, service: String, flags: CachedFlags): Task[Unit]
+  /** Replaces the entry of the project in the environment. */
+  def save(project: String, environment: String, flags: CachedFlags): Task[Unit]
 
 object FlagCache:
 
-  /** No cache: a service started while the flag server is down serves the defaults until it connects. */
+  /** No cache: a service started while the flag server is down serves the fallbacks until it connects. */
   val none: ULayer[FlagCache] =
     ZLayer.succeed(new FlagCache:
-      def load(environment: String, service: String): Task[Option[CachedFlags]] = ZIO.none
-      def save(environment: String, service: String, flags: CachedFlags): Task[Unit] = ZIO.unit
+      def load(project: String, environment: String): Task[Option[CachedFlags]] = ZIO.none
+      def save(project: String, environment: String, flags: CachedFlags): Task[Unit] = ZIO.unit
     )

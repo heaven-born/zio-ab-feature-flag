@@ -14,10 +14,10 @@ import java.time.{Instant, LocalDate}
 /** RemoteFlags with the flag server down: it starts from what its FlagCache has. */
 object RemoteFlagsSpec extends ZIOSpecDefault:
 
-  /** A test double: entries in memory, by environment and service. */
+  /** A test double: entries in memory, by project and environment. */
   final class MemoryCache(entries: Ref[Map[(String, String), CachedFlags]]) extends FlagCache:
-    def load(environment: String, service: String): Task[Option[CachedFlags]] = entries.get.map(_.get(environment -> service))
-    def save(environment: String, service: String, flags: CachedFlags): Task[Unit] = entries.update(_.updated(environment -> service, flags))
+    def load(project: String, environment: String): Task[Option[CachedFlags]] = entries.get.map(_.get(project -> environment))
+    def save(project: String, environment: String, flags: CachedFlags): Task[Unit] = entries.update(_.updated(project -> environment, flags))
 
   private val beta = FlagConfig(
     "Beta", on = true, List(Json.Bool(false), Json.Bool(true)), List(FlagRule("""email endsWith "@acme.com"""", 1)), Serve.variation(0), 0
@@ -27,7 +27,7 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
     ZLayer(Ref.make(entries).map(MemoryCache(_): FlagCache))
 
   // A port nothing listens on: the server is down
-  private val config = RemoteConfig("http://127.0.0.1:1", "production", "visitors", initialWait = Duration.fromMillis(200))
+  private val config = RemoteConfig("http://127.0.0.1:1", "visitors", "production", initialWait = Duration.fromMillis(200))
 
   private val anna = Visitor("anna", "anna@acme.com", Nil, "1.0", LocalDate.of(2024, 1, 1))
 
@@ -42,11 +42,11 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
       )
 
   def spec: Spec[Any, Any] = suite("RemoteFlags")(
-    test("starts from the cached flags of its environment and service while the server is down") {
+    test("starts from the cached flags of its project and environment while the server is down") {
       val cached = CachedFlags(FlagSnapshot(List(beta), Nil), Instant.parse("2026-12-01T10:00:00Z"))
       for
-        fromCache <- betaFor(cacheWith(Map(("production", "visitors") -> cached)))
-        otherEnv  <- betaFor(cacheWith(Map(("development", "visitors") -> cached)))
+        fromCache <- betaFor(cacheWith(Map(("visitors", "production") -> cached)))
+        otherEnv  <- betaFor(cacheWith(Map(("visitors", "development") -> cached)))
         noCache   <- betaFor(FlagCache.none)
       yield assertTrue(
         fromCache.value && fromCache.reason == EvaluationReason.RuleMatch(0),
@@ -56,8 +56,8 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
     },
     test("a failing cache does not stop the service") {
       val broken = ZLayer.succeed(new FlagCache:
-        def load(environment: String, service: String): Task[Option[CachedFlags]] = ZIO.fail(RuntimeException("Redis is down"))
-        def save(environment: String, service: String, flags: CachedFlags): Task[Unit] = ZIO.unit
+        def load(project: String, environment: String): Task[Option[CachedFlags]] = ZIO.fail(RuntimeException("Redis is down"))
+        def save(project: String, environment: String, flags: CachedFlags): Task[Unit] = ZIO.unit
       )
       betaFor(broken).map(detail => assertTrue(!detail.value))
     }

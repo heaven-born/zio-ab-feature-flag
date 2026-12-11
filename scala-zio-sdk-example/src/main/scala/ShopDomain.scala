@@ -1,7 +1,8 @@
 package org.bvakulenko.zio.abff
 package example
 
-import schema.FeatureFamily
+import metadata.ProjectManifest
+import schema.{FeatureFamily, FeatureSchemas}
 
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
@@ -50,10 +51,10 @@ enum Recommender derives VariationType:
   case Off, Popular, Personal
 
 enum MyEnum derives VariationType:
-  case Off, On, Something
+  case On, Something
 
-/** The features of the shop: the contexts each one is evaluated on, the type of its variations and its default. */
-enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
+/** The features of the shop: the contexts each one is evaluated on, the type of its variations and its fallback. */
+enum ShopFeatures[T, V](val fallback: V) extends Feature[T, V]:
   /** A new checkout page, by customer: on or off. */
   case NewCheckout extends ShopFeatures[Customer, Boolean](false)
   /** The layout of the catalog, by customer. */
@@ -63,8 +64,13 @@ enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
   /** The recommendations under the catalog, by customer. */
   case Recommendations extends ShopFeatures[Customer, Recommender](Recommender.Popular)
 
-  case NewFeature extends ShopFeatures[Customer, MyEnum](MyEnum.Off)
+  case NewFeature extends ShopFeatures[Customer, MyEnum](MyEnum.On)
 
 
 object ShopFeatures:
   given FeatureFamily[ShopFeatures] = FeatureFamily.derived
+
+/** The shop's features, in the project "shop", for the tools: sbt featuresGenerate writes them to features/shop/,
+  * featuresPublish publishes them. */
+object ShopManifest extends ProjectManifest("shop"):
+  def descriptions: List[FeatureDescription] = FeatureSchemas[ShopFeatures, RequestInfo].descriptions

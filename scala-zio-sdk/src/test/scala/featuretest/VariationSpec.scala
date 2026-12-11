@@ -281,7 +281,7 @@ object VariationSpec extends ZIOSpecDefault:
       }
     ),
     suite("rules")(
-      test("without a flag the feature serves its default") {
+      test("without a flag the feature serves its fallback") {
         service()(Checkout).variationDetail(adult).map { detail =>
           assertTrue(detail == EvaluationDetail(false, None, EvaluationReason.Error(ErrorKind.FlagNotFound)))
         }
@@ -349,7 +349,7 @@ object VariationSpec extends ZIOSpecDefault:
           assertTrue(detail == EvaluationDetail("grid", Some(1), EvaluationReason.Off))
         }
       },
-      test("a failing evaluation serves the default, with the error as the reason") {
+      test("a failing evaluation serves the fallback, with the error as the reason") {
         val offers = offerService(flag("Layout", List(Json.Str("list"), Json.Str("grid")), FlagRule("""country = "DE"""", 1)))
         offers(OfferFeatures.Layout).variationDetail(Account("x", null, 30)).map { detail =>
           assertTrue(
@@ -369,7 +369,7 @@ object VariationSpec extends ZIOSpecDefault:
           schemas.compileFlag(flag("Nope", List(Json.Str("x")))) == Left(List("Unknown feature 'Nope'"))
         )
       },
-      test("descriptions tell the variation type and the default") {
+      test("descriptions tell the variation type and the fallback") {
         val promo = FeatureSchemas[OfferFeatures, RequestContext].descriptions.find(_.feature == "Promo")
         assertTrue(promo.map(_.variation) == Some(VariationDescription("json", promoJson("none", 0))))
       }

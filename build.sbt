@@ -13,6 +13,32 @@ val zioTest = Seq(
   testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework")
 )
 
+/** Feature metadata, from the sbt shell of the sbt project that declares the features (see FeaturesCli in scala-zio-sdk):
+  *  - featuresGenerate [Feature ...]: writes the descriptions of all its features, or of the named ones, as JSON
+  *    files to commit, in featuresDirectory/<project>/<Feature>.json;
+  *  - featuresPublish <environment> [--override] [--prune] [Feature ...]: publishes those files (all, or the named
+  *    ones) to the flag server at FLAGS_URL. A feature the server has described otherwise fails it, unless --override.
+  * An sbt project gets them with `.settings(featureTasks("the.ProjectManifest.object"))`. */
+val featuresManifest = settingKey[String]("The ProjectManifest object: the features the code declares, and their project")
+val featuresDirectory = settingKey[File]("Where featuresGenerate writes the descriptions of the features")
+val featuresGenerate = inputKey[Unit]("Writes the descriptions of all features, or of the named ones, as JSON: [Feature ...]")
+val featuresPublish = inputKey[Unit]("Publishes the descriptions of the features: <environment> [--override] [--prune] [Feature ...]")
+
+def featureTasks(manifest: String): Seq[Setting[?]] = Seq(
+  featuresManifest := manifest,
+  featuresDirectory := baseDirectory.value / "features",
+  featuresGenerate := Def.inputTaskDyn {
+    val args = Def.spaceDelimited("[Feature ...]").parsed
+    val command = ("generate" +: featuresManifest.value +: featuresDirectory.value.getPath +: args).mkString(" ")
+    (Compile / runMain).toTask(s" org.bvakulenko.zio.abff.tools.FeaturesCli $command")
+  }.evaluated,
+  featuresPublish := Def.inputTaskDyn {
+    val args = Def.spaceDelimited("<environment> [--override] [--prune] [Feature ...]").parsed
+    val command = ("publish" +: featuresManifest.value +: featuresDirectory.value.getPath +: args).mkString(" ")
+    (Compile / runMain).toTask(s" org.bvakulenko.zio.abff.tools.FeaturesCli $command")
+  }.evaluated
+)
+
 lazy val root = (project in file("."))
   .aggregate(rulesValidator, zioSdk, zioSdkExample, backend)
   .settings(
@@ -52,12 +78,13 @@ lazy val zioSdkExample = (project in file("scala-zio-sdk-example"))
     idePackagePrefix := Some("org.bvakulenko.zio.abff.example"),
     publish / skip := true,
     run / fork := true,
-    run / connectInput := true
+    run / connectInput := true,
+    featureTasks("org.bvakulenko.zio.abff.example.ShopManifest")
   )
 
-/** The flag server for the UI (frontend/) and the SDKs: feature metadata published by SDKs, flags edited in the UI
-  * and checked with scala-rules-validator, stored in Postgres (docker-compose.yml, schema by the Flyway migrations
-  * in backend/src/main/resources/db/migration) and streamed to SDKs (SSE).
+/** The flag server for the UI (frontend/) and the SDKs: feature metadata published by the sbt tasks (or code), flags
+  * edited in the UI and checked with scala-rules-validator, stored in Postgres (docker-compose.yml, schema by the
+  * Flyway migrations in backend/src/main/resources/db/migration) and streamed to SDKs (SSE).
   * Run with: sbt backend/run */
 lazy val backend = (project in file("backend"))
   .dependsOn(rulesValidator)

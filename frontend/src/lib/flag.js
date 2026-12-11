@@ -4,10 +4,10 @@ export const TOTAL_WEIGHT = 100000
 
 export const clone = (value) => JSON.parse(JSON.stringify(value))
 
-/** A new flag for a feature: off, serving the feature's default. A boolean one serves true when on and false
-  * when off: the Basic mode's "on" and "off". */
+/** A new flag for a feature: off, serving the feature's fallback. A boolean one serves true when on and false
+  * when off. */
 export function newFlag(description) {
-  const { type, default: fallback, values = [] } = description.variation
+  const { type, fallback, values = [] } = description.variation
   const variations = type === 'boolean' ? [...BOOLEAN_VARIATIONS] : type === 'enum' ? [...values] : [fallback]
   const index = Math.max(0, variations.findIndex((v) => JSON.stringify(v) === JSON.stringify(fallback)))
   const boolean = type === 'boolean'
@@ -43,7 +43,7 @@ export const isEnumList = (variations, values) =>
   variations.length === values.length && variations.every((v, i) => v === values[i])
 
 /** Turns an enum flag into one with exactly the enum's values, keeping what every rule, target and rollout serves.
-  * Values the enum no longer has serve its default. */
+  * Values the enum no longer has serve its fallback. */
 export function toEnumValues(config, values, fallback) {
   const fallbackIndex = Math.max(0, values.indexOf(fallback))
   remapVariations(config, [...values], (value) => (values.includes(value) ? values.indexOf(value) : fallbackIndex))
@@ -70,9 +70,12 @@ function remapVariations(config, variations, indexOf) {
   config.variations = variations
 }
 
-export function variationLabel(variations, index) {
-  if (isStandardBoolean(variations)) return String(variations[index])
-  return index < variations.length ? `#${index} ${formatValue(variations[index])}` : `#${index} (missing)`
+/** How a variation is shown: by its value, with its number when values may repeat (types other than boolean and
+  * enum, whose values are unique). */
+export function variationLabel(variations, index, type) {
+  if (index >= variations.length) return `#${index} (missing)`
+  if (isStandardBoolean(variations) || type === 'boolean' || type === 'enum') return formatValue(variations[index])
+  return `#${index} ${formatValue(variations[index])}`
 }
 
 /** Where a variation is used: rules, the fallthrough, the off variation, rollout weights, targets. */

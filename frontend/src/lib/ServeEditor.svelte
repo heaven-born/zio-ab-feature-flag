@@ -2,7 +2,7 @@
   import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel } from './flag.js'
 
   /** What a rule or the default rule serves: { variation } or { rollout }. */
-  let { serve = $bindable(), variations, fields, rolloutOnly = false } = $props()
+  let { serve = $bindable(), variations, fields, type } = $props()
 
   const choice = $derived(serve.rollout ? 'rollout' : String(serve.variation ?? 0))
   const key = $derived(keyField(fields))
@@ -56,14 +56,12 @@
 </script>
 
 <div class="serve">
-  {#if !rolloutOnly}
-    <select value={choice} onchange={(e) => choose(e.currentTarget.value)}>
-      {#each variations as _, i}<option value={String(i)}>{variationLabel(variations, i)}</option>{/each}
-      <option value="rollout">Percentage rollout…</option>
-    </select>
-  {/if}
+  <select value={choice} onchange={(e) => choose(e.currentTarget.value)}>
+    {#each variations as _, i}<option value={String(i)}>{variationLabel(variations, i, type)}</option>{/each}
+    <option value="rollout">Percentage rollout…</option>
+  </select>
 
-  {#if serve.rollout || rolloutOnly}
+  {#if serve.rollout}
     {@const total = weights.reduce((sum, w) => sum + w.weight, 0)}
     <div class="rollout">
       {#each variations as _, i}
@@ -71,7 +69,7 @@
           <input type="number" min="0" max="100" step="0.001" value={weightOf(i) / 1000}
             oninput={(e) => setWeight(i, e.currentTarget.value)} />
           <span class="pct">%</span>
-          <span class="variation-name">{variationLabel(variations, i)}</span>
+          <span class="variation-name">{variationLabel(variations, i, type)}</span>
           <div class="bar"><div style="width: {Math.min(100, weightOf(i) / 1000)}%"></div></div>
         </div>
       {/each}

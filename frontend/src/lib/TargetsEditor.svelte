@@ -3,7 +3,7 @@
   import { keyFields, variationLabel } from './flag.js'
 
   /** Individual targets: per variation, the keys that get it. config.targets: [{ variation, values, attribute? }] */
-  let { config = $bindable(), fields } = $props()
+  let { config = $bindable(), fields, type } = $props()
 
   const keys = $derived(keyFields(fields))
   const split = (text) => text.split(/[\s,]+/).map((v) => v.trim()).filter((v) => v !== '')
@@ -41,7 +41,7 @@
   <div class="targets">
     {#each config.variations as _, i}
       <div class="target">
-        <span class="variation-name">{variationLabel(config.variations, i)}</span>
+        <span class="variation-name">{variationLabel(config.variations, i, type)}</span>
         <input
           value={texts[i] ?? ''}
           oninput={(e) => { texts[i] = e.currentTarget.value; update() }}

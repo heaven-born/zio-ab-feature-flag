@@ -1,0 +1,61 @@
+{
+  "feature" : "NewFeature",
+  "variation" : {
+    "type" : "enum",
+    "fallback" : "On",
+    "values" : [
+      "On",
+      "Something"
+    ]
+  },
+  "fields" : [
+    {
+      "kind" : "customer",
+      "name" : "tags",
+      "type" : "list[string]",
+      "key" : false
+    },
+    {
+      "kind" : "customer",
+      "name" : "country",
+      "type" : "string",
+      "key" : false
+    },
+    {
+      "kind" : "customer",
+      "name" : "age",
+      "type" : "int",
+      "key" : false
+    },
+    {
+      "kind" : "customer",
+      "name" : "id",
+      "type" : "string",
+      "key" : true
+    },
+    {
+      "kind" : "customer",
+      "name" : "since",
+      "type" : "date",
+      "key" : false
+    },
+    {
+      "kind" : "request",
+      "name" : "region",
+      "type" : "string",
+      "key" : false
+    },
+    {
+      "kind" : "request",
+      "name" : "platform",
+      "type" : "string",
+      "key" : false
+    },
+    {
+      "kind" : "request",
+      "name" : "appVersion",
+      "type" : "string",
+      "key" : false
+    }
+  ]
+}

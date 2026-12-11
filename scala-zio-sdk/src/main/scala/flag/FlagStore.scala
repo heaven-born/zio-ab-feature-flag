@@ -15,7 +15,7 @@ final case class FlagStoreLive[F[_, _]](byIndex: Map[Int, CompiledFlag]) extends
 object FlagStoreLive:
 
   /** Flags as a server sends them, compiled when the layer is built. Fails with every problem of every flag;
-    * a feature without a flag serves its default. */
+    * a feature without a flag serves its fallback. */
   def layer[F[_, _], C](configs: List[FlagConfig], segments: List[Segment] = Nil)(using
     Tag[FeatureSchemas[F, C]],
     Tag[FlagStore[F]]

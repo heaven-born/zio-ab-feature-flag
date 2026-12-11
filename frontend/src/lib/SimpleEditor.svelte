@@ -1,12 +1,11 @@
 <script>
   import { variationLabel } from './flag.js'
   import RuleEditor from './RuleEditor.svelte'
-  import ServeEditor from './ServeEditor.svelte'
 
-  /** The Basic and A/B modes: who the flag is about (everyone, or the contexts that match a condition), what they
-    * get (Basic: one variation; A/B: a split), and what everyone else gets: what the flag serves when off.
-    * The config is of that shape (modes.js fits), and stays so. */
-  let { config = $bindable(), mode, type, env, service, feature, fields, segments, nextKey } = $props()
+  /** The Basic mode: who the flag is about (everyone, or the contexts that match a condition), the variation they
+    * get, and what everyone else gets. What the flag serves when off is set beside its switch. The config is of
+    * that shape (modes.js fits), and stays so. */
+  let { config = $bindable(), type, project, env, feature, fields, segments, nextKey } = $props()
 
   const boolean = $derived(type === 'boolean')
   const audience = $derived(config.rules.length === 1 ? 'matching' : 'everyone')
@@ -15,77 +14,55 @@
   function setAudience(value) {
     if (value === audience) return
     if (value === 'matching') {
-      const { variation, rollout } = config.fallthrough
+      const { variation } = config.fallthrough
       const rule = lastRule?.rule ?? ''
-      config.rules = [{ _key: nextKey(), rule, ...(rollout ? { rollout } : { variation }) }]
-      config.fallthrough = { variation: config.offVariation }
+      config.rules = [{ _key: nextKey(), rule, variation }]
+      config.fallthrough = { variation: boolean ? 0 : config.offVariation }
     } else {
       const [rule] = config.rules
       lastRule = rule
-      config.fallthrough = rule.rollout ? { rollout: rule.rollout } : { variation: rule.variation }
+      config.fallthrough = { variation: rule.variation }
       config.rules = []
     }
   }
 
   const treatment = $derived(config.rules[0] ?? config.fallthrough)
-
-  function setOther(index) {
-    config.offVariation = index
-    if (config.rules.length === 1) config.fallthrough = { variation: index }
-  }
 </script>
 
+<!-- Everyone, or (unchecked) only the contexts that match the condition below -->
+<h2 class="who-gets">
+  {#if boolean}Who gets <span class="bool true" title="The variation the flag serves them">true</span>
+  {:else}Who gets
+    <select class="heading-select" value={treatment.variation}
+      onchange={(e) => (treatment.variation = Number(e.currentTarget.value))}>
+      {#each config.variations as _, i}<option value={i}>{variationLabel(config.variations, i, type)}</option>{/each}
+    </select>
+  {/if}
+  <label class="everyone" title="Unchecked: only the contexts that match the condition">
+    <input type="checkbox" checked={audience === 'everyone'}
+      onchange={(e) => setAudience(e.currentTarget.checked ? 'everyone' : 'matching')} />
+    everyone
+  </label>
+</h2>
+
 <div class="simple">
-  <div class="audience">
-    <span class="label">{mode === 'ab' ? 'Test on' : boolean ? 'On for' : 'For'}</span>
-    <label class="radio">
-      <input type="radio" checked={audience === 'everyone'} onchange={() => setAudience('everyone')} />
-      everyone
-    </label>
-    <label class="radio">
-      <input type="radio" checked={audience === 'matching'} onchange={() => setAudience('matching')} />
-      only the contexts that match
-    </label>
-  </div>
 
   {#if audience === 'matching'}
     {#key config.rules[0]._key}
-      <RuleEditor bare bind:rule={config.rules[0]} {env} {service} {feature} {fields} variations={config.variations} {segments} />
+      <RuleEditor bare bind:rule={config.rules[0]} {project} {env} {feature} {fields} variations={config.variations} {segments} />
     {/key}
   {/if}
 
-  {#if mode === 'ab'}
-    <div class="serve-line split">
-      <span class="label">Split</span>
-      {#if config.rules.length === 1}
-        <ServeEditor rolloutOnly bind:serve={config.rules[0]} variations={config.variations} {fields} />
-      {:else}
-        <ServeEditor rolloutOnly bind:serve={config.fallthrough} variations={config.variations} {fields} />
-      {/if}
-    </div>
+  {#if boolean}
     <p class="muted small">
-      Each context gets the same variation every time: it is picked from the hash of its key (or the attribute to
-      bucket by). Experiment: evaluations report <code>inExperiment</code>, for the test's analytics.
+      {audience === 'everyone' ? 'Everyone gets true.' : 'The contexts that match get true; everyone else gets false.'}
     </p>
-  {:else if !boolean}
+  {:else if audience === 'matching'}
     <div class="serve-line">
-      <span class="label">Serve</span>
-      <select value={treatment.variation} onchange={(e) => (treatment.variation = Number(e.currentTarget.value))}>
-        {#each config.variations as _, i}<option value={i}>{variationLabel(config.variations, i)}</option>{/each}
-      </select>
-    </div>
-  {/if}
-
-  {#if boolean && mode === 'basic'}
-    <p class="muted small">
-      {audience === 'everyone' ? 'Everyone gets true while the flag is on, false while it is off.'
-        : 'The contexts that match get true while the flag is on; everyone else, and everyone while it is off, gets false.'}
-    </p>
-  {:else}
-    <div class="serve-line">
-      <span class="label">{audience === 'everyone' ? 'When off' : 'Everyone else, and when off'}</span>
-      <select value={config.offVariation} onchange={(e) => setOther(Number(e.currentTarget.value))}>
-        {#each config.variations as _, i}<option value={i}>{variationLabel(config.variations, i)}</option>{/each}
+      <span class="label">Everyone else</span>
+      <select value={config.fallthrough.variation}
+        onchange={(e) => (config.fallthrough = { variation: Number(e.currentTarget.value) })}>
+        {#each config.variations as _, i}<option value={i}>{variationLabel(config.variations, i, type)}</option>{/each}
       </select>
     </div>
   {/if}

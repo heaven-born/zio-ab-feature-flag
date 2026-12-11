@@ -24,7 +24,7 @@ object Visitor:
 enum Theme derives VariationType:
   case Light, Dark, Contrast
 
-enum VisitorFeatures[T, V](val default: V) extends Feature[T, V]:
+enum VisitorFeatures[T, V](val fallback: V) extends Feature[T, V]:
   case Beta extends VisitorFeatures[Visitor, Boolean](false)
   case Layout extends VisitorFeatures[Visitor, String]("list")
   case Look extends VisitorFeatures[Visitor, Theme](Theme.Light)
@@ -124,7 +124,7 @@ object TargetingSpec extends ZIOSpecDefault:
       yield assertTrue(
         look.variation.`type` == "enum",
         look.variation.values == List("Light", "Dark", "Contrast"),
-        look.variation.default == Json.Str("Light"),
+        look.variation.fallback == Json.Str("Light"),
         a == Theme.Dark,
         b == Theme.Light,
         wrong == Left(List("Variation 1 (enum): Expected one of Light, Dark, Contrast"))

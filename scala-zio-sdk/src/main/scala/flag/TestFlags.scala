@@ -6,7 +6,7 @@ import schema.FeatureSchemas
 import zio.{Ref, Tag, UIO, URLayer, ZEnvironment, ZIO, ZLayer}
 
 /** Flags set from code, for the tests of an app that uses the SDK: no server and no JSON. Values are typed by the
-  * feature. A feature without a value serves its default, as without a flag.
+  * feature. A feature without a value serves its fallback, as without a flag.
   * {{{
   * val flags = TestFlags.layer[ShopFeatures, RequestInfo]   // provides TestFlags and the FlagStore
   *
@@ -28,11 +28,11 @@ final class TestFlags[F[T, V] <: Feature[T, V], C] private (
   def set[T, V](feature: F[T, V], value: V)(using variationType: VariationType[V]): UIO[Unit] =
     change(feature)(_ => flag(feature, List(variationType.encode(value))))
 
-  /** The contexts whose key attribute is one of `keys` get `value`; the others keep what they got (the default
+  /** The contexts whose key attribute is one of `keys` get `value`; the others keep what they got (the fallback
     * when the feature had no value). The feature must have exactly one key attribute. */
   def set[T, V](feature: F[T, V], value: V, keys: String*)(using variationType: VariationType[V]): UIO[Unit] =
     change(feature) { current =>
-      val base = current.getOrElse(flag(feature, List(variationType.encode(feature.default))))
+      val base = current.getOrElse(flag(feature, List(variationType.encode(feature.fallback))))
       val json = variationType.encode(value)
       val variations = if base.variations.contains(json) then base.variations else base.variations :+ json
       val index = variations.indexOf(json)
@@ -40,7 +40,7 @@ final class TestFlags[F[T, V] <: Feature[T, V], C] private (
       base.copy(variations = variations, targets = others :+ Target(index, keys.toList))
     }
 
-  /** The feature serves its default again. */
+  /** The feature serves its fallback again. */
   def clear[T, V](feature: F[T, V]): UIO[Unit] =
     configs.updateZIO(all => apply(all - feature.toString))
 

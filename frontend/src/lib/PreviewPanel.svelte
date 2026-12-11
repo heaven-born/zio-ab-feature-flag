@@ -5,10 +5,10 @@
   import { elementOf, isList } from './rules.js'
 
   /** "Who gets what": a context typed in here, evaluated by the server with the flag as edited (saved or not). */
-  let { env, service, name, fields, config } = $props()
+  let { project, env, name, fields, type, config } = $props()
 
   // The editor is remounted for another feature, so the key of the first one is the key
-  const storageKey = untrack(() => `abff.preview.${service}.${name}`)
+  const storageKey = untrack(() => `abff.preview.${project}.${name}`)
   let values = $state(untrack(() => JSON.parse(localStorage.getItem(storageKey) ?? '{}')))
   let result = $state(null)
   let errors = $state([])
@@ -39,7 +39,7 @@
     localStorage.setItem(storageKey, JSON.stringify(untrack(() => values)))
     const timer = setTimeout(async () => {
       try {
-        result = await api.evaluate(env, service, name, flag, ctx)
+        result = await api.evaluate(project, env, name, flag, ctx)
         errors = []
       } catch (e) {
         result = null
@@ -85,7 +85,7 @@
   <div class="alert warn small">Fix the flag to preview it: {errors.join('; ')}</div>
 {:else if result}
   <div class="preview-result">
-    Serves <b>{variationLabel(config.variations, result.variation)}</b>
+    Serves <b>{variationLabel(config.variations, result.variation, type)}</b>
     <span class="muted">— {reason(result)}{result.inExperiment ? ', in the experiment' : ''}</span>
   </div>
 {/if}

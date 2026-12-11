@@ -24,48 +24,51 @@ async function request(method, path, body) {
 
 const e = encodeURIComponent
 
-/** A feature is addressed by environment, service and name: every environment has its own features and flags,
-  * and two services may have features of the same name. */
-const at = (env, service, what, feature) => `/environments/${e(env)}/services/${e(service)}/${what}/${e(feature)}`
+/** Features, flags and segments belong to a project in an environment. */
+const scope = (project, env) => `/projects/${e(project)}/environments/${e(env)}`
 
 export const api = {
   environments: () => request('GET', '/environments'),
   createEnvironment: (name) => request('POST', '/environments', { name }),
-  features: (env) => request('GET', `/environments/${e(env)}/features`),
-  feature: (env, service, feature) => request('GET', at(env, service, 'features', feature)),
-  checkRule: (env, service, feature, rule) => request('POST', `${at(env, service, 'features', feature)}/check-rule`, { rule }),
-  saveFlag: (env, service, feature, config) => request('PUT', at(env, service, 'flags', feature), config),
-  deleteFlag: (env, service, feature) => request('DELETE', at(env, service, 'flags', feature)),
-  deleteFeature: (env, service, feature) => request('DELETE', at(env, service, 'features', feature)),
+  projects: () => request('GET', '/projects'),
+  createProject: (name) => request('POST', '/projects', { name }),
+  features: (project, env) => request('GET', `${scope(project, env)}/features`),
+  feature: (project, env, feature) => request('GET', `${scope(project, env)}/features/${e(feature)}`),
+  checkRule: (project, env, feature, rule) =>
+    request('POST', `${scope(project, env)}/features/${e(feature)}/check-rule`, { rule }),
+  saveFlag: (project, env, feature, config) => request('PUT', `${scope(project, env)}/flags/${e(feature)}`, config),
+  deleteFlag: (project, env, feature) => request('DELETE', `${scope(project, env)}/flags/${e(feature)}`),
+  deleteFeature: (project, env, feature) => request('DELETE', `${scope(project, env)}/features/${e(feature)}`),
   /** What a flag (as edited) serves for a context: values by kind.name. */
-  evaluate: (env, service, feature, flag, context) =>
-    request('POST', `${at(env, service, 'features', feature)}/evaluate`, { flag, context }),
-  segments: (env) => request('GET', `/environments/${e(env)}/segments`),
-  saveSegment: (env, segment) => request('PUT', `/environments/${e(env)}/segments/${e(segment.name)}`, segment),
-  deleteSegment: (env, name) => request('DELETE', `/environments/${e(env)}/segments/${e(name)}`)
+  evaluate: (project, env, feature, flag, context) =>
+    request('POST', `${scope(project, env)}/features/${e(feature)}/evaluate`, { flag, context }),
+  segments: (project, env) => request('GET', `${scope(project, env)}/segments`),
+  saveSegment: (project, env, segment) => request('PUT', `${scope(project, env)}/segments/${e(segment.name)}`, segment),
+  deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`)
 }
 
-/** Routes: #/{env} lists the features of an environment, #/{env}/feature/{service}/{name} edits one,
-  * #/{env}/segments lists its segments. */
-export const listHash = (env) => `#/${e(env)}`
-export const segmentsHash = (env) => `#/${e(env)}/segments`
-export const featureHash = (env, service, feature) => `#/${e(env)}/feature/${e(service)}/${e(feature)}`
+/** Routes: #/{project}/{env} lists the features of a project in an environment, #/{project}/{env}/feature/{name}
+  * edits one, #/{project}/{env}/segments lists the segments. */
+export const listHash = (project, env) => `#/${e(project)}/${e(env)}`
+export const segmentsHash = (project, env) => `#/${e(project)}/${e(env)}/segments`
+export const featureHash = (project, env, feature) => `#/${e(project)}/${e(env)}/feature/${e(feature)}`
 
 export function parseHash(hash) {
   const parts = hash.replace(/^#\/?/, '').split('/').filter((p) => p !== '').map(decodeURIComponent)
-  if (parts.length === 0) return { env: null }
-  if (parts.length === 4 && parts[1] === 'feature') return { env: parts[0], service: parts[2], name: parts[3] }
-  if (parts.length === 2 && parts[1] === 'segments') return { env: parts[0], page: 'segments' }
-  return { env: parts[0] }
+  const [project = null, env = null] = parts
+  if (parts.length === 4 && parts[2] === 'feature') return { project, env, name: parts[3] }
+  if (parts.length === 3 && parts[2] === 'segments') return { project, env, page: 'segments' }
+  return { project, env }
 }
 
-/** Server changes (metadata published or flags saved: {environment, service}; environments created), with the
-  * connection state. EventSource reconnects by itself. */
-export function subscribe({ onChange, onEnvironments, onConnection }) {
+/** Server changes (metadata published, flags or segments saved: {project, environment}; projects or environments
+  * created), with the connection state. EventSource reconnects by itself. */
+export function subscribe({ onChange, onEnvironments, onProjects, onConnection }) {
   const events = new EventSource('/api/events')
   events.onopen = () => onConnection(true)
   events.onerror = () => onConnection(false)
   events.addEventListener('change', (event) => onChange(JSON.parse(event.data)))
   events.addEventListener('environments', () => onEnvironments())
+  events.addEventListener('projects', () => onProjects())
   return () => events.close()
 }

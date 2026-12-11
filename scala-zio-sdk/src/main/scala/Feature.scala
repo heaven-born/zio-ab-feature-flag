@@ -7,17 +7,18 @@ import scala.compiletime.{constValueTuple, summonAll}
 import scala.deriving.Mirror
 
 /** A feature evaluated on contexts of type T (a type, a union of types of one kind, or a tuple) that serves a value
-  * of type V. A feature family is an enum whose cases are features, the default given with each case:
+  * of type V. A feature family is an enum whose cases are features, the fallback given with each case:
   * {{{
-  * enum ShopFeatures[T, V](val default: V) extends Feature[T, V]:
+  * enum ShopFeatures[T, V](val fallback: V) extends Feature[T, V]:
   *   case NewCheckout  extends ShopFeatures[Customer, Boolean](false)
   *   case Layout       extends ShopFeatures[Customer, String]("list")
   *   case Shipping     extends ShopFeatures[(Customer, Order), ShippingOffer](ShippingOffer.standard)
   * }}} */
 trait Feature[T, V]:
-  /** Served when the flag cannot be evaluated: there is no flag config for the feature, or evaluation failed.
-    * It is also published to the server, so the UI shows what the code falls back to. */
-  def default: V
+  /** Served when the flag cannot be evaluated: there is no flag for the feature (or no flags yet), its flag does not
+    * fit the feature, or evaluation failed. Make it the safe value: what the code should do if the flag system is down.
+    * It is published to the server, so the UI shows what the code falls back to. */
+  def fallback: V
 
 /** A type of variation values: how they are named, encoded for the server and decoded from a flag config.
   * Given for Boolean, String, Int, Double and, as JSON, for any type with a JsonCodec (a case class, say).
@@ -81,7 +82,7 @@ enum EvaluationReason:
   case RuleMatch(ruleIndex: Int, inExperiment: Boolean = false)
   /** No rule matched: what the fallthrough serves. `inExperiment` as in RuleMatch. */
   case Fallthrough(inExperiment: Boolean = false)
-  /** The flag could not be evaluated: the default of the feature. */
+  /** The flag could not be evaluated: the fallback of the feature. */
   case Error(kind: ErrorKind)
 
 enum ErrorKind:

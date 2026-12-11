@@ -17,8 +17,10 @@ import java.time.temporal.ChronoUnit
   * The environment comes from FLAGS_ENV (development by default): run one with FLAGS_ENV=production as well, and
   * the two follow the flags of their own environment.
   *
-  * At startup the SDK publishes the shop's features to the server, so the UI lists them; then it streams the flags.
-  * Stop the server and the app goes on with the last flags, reconnecting until the server is back. */
+  * The shop's features are published on purpose, before: sbt "zioSdkExample/featuresPublish development" (they are
+  * generated with featuresGenerate in features/shop/). At startup the SDK checks that the server's descriptions of
+  * them fit the code, failing if not; then it streams the flags. Stop the server and the app goes on with the last
+  * flags, reconnecting until the server is back. */
 object LiveMain extends ZIOAppDefault:
 
   type Features = FeatureService[ShopFeatures, RequestInfo]
@@ -71,8 +73,8 @@ object LiveMain extends ZIOAppDefault:
       RemoteFlags.layer[ShopFeatures, RequestInfo](
         RemoteConfig(
           baseUrl = sys.env.getOrElse("FLAGS_URL", "http://localhost:8080"),
-          environment = environment,
-          service = "shop"
+          project = ShopManifest.project,
+          environment = environment
         )
       ),
       FeatureServiceLive.layer[ShopFeatures, RequestInfo],

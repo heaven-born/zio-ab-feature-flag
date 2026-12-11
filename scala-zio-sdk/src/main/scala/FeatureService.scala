@@ -16,7 +16,7 @@ trait FeatureService[FF[T, V] <: Feature[T, V], C] {
 
   trait FeatureOps[F, V]:
 
-    /** The variation the flag serves for the gate (and the ambient context); the default if it cannot be evaluated.
+    /** The variation the flag serves for the gate (and the ambient context); the fallback if it cannot be evaluated.
       * The gate is a value of the feature's type (a member of a union, a subtype) or the whole tuple. */
     inline def variation[G <: F](gate: G): ZIO[C, Nothing, V] =
       evaluate(gate, FeatureValuesOf.derived[F, G]).map(_.value)
@@ -42,14 +42,14 @@ final class FeatureServiceLive[FF[T, V] <: Feature[T, V], C: Tag](
         ZIO.serviceWith[C] { ambientContext =>
           flags.flag(info.index) match
             case None =>
-              EvaluationDetail(v.default, None, EvaluationReason.Error(ErrorKind.FlagNotFound))
+              EvaluationDetail(v.fallback, None, EvaluationReason.Error(ErrorKind.FlagNotFound))
             case Some(flag) =>
               try
                 val (index, reason) = flag.evaluate(schemas.create(info.index, valuesOf.values(gate), ambientContext))
                 EvaluationDetail(flag.variations(index).asInstanceOf[V], Some(index), reason)
               catch
                 case NonFatal(e) =>
-                  EvaluationDetail(v.default, None, EvaluationReason.Error(ErrorKind.Exception(String.valueOf(e.getMessage))))
+                  EvaluationDetail(v.fallback, None, EvaluationReason.Error(ErrorKind.Exception(String.valueOf(e.getMessage))))
         }
     }
 

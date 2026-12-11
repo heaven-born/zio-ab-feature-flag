@@ -121,7 +121,7 @@ private[abff] object MacroTypes:
     if !(family.appliedTo(List(TypeRepr.of[Any], TypeRepr.of[Any])) <:< TypeRepr.of[Feature[?, ?]]) then
       report.errorAndAbort(
         s"""${fSymbol.name} must extend Feature, e.g.:
-           |enum ${fSymbol.name}[T, V](val default: V) extends Feature[T, V]""".stripMargin
+           |enum ${fSymbol.name}[T, V](val fallback: V) extends Feature[T, V]""".stripMargin
       )
     val cases = fSymbol.children
     if cases.isEmpty then

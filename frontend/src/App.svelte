@@ -5,69 +5,91 @@
   import FlagEditor from './lib/FlagEditor.svelte'
   import SegmentList from './lib/SegmentList.svelte'
 
+  const LAST_PROJECT = 'abff.project'
   const LAST_ENV = 'abff.environment'
 
   let route = $state(parseHash(location.hash))
+  let projects = $state([])
   let environments = $state([])
+  let loaded = $state(false)
   let connected = $state(false)
-  // Bumped on every change in the current environment (and on reconnection, when changes may have been missed):
-  // pages reload their data.
+  // Bumped on every change in the current project and environment (and on reconnection, when changes may have been
+  // missed): pages reload their data.
   let changes = $state(0)
-  let envError = $state(null)
+  let loadError = $state(null)
 
+  const project = $derived(route.project)
   const env = $derived(route.env)
 
-  async function loadEnvironments() {
+  /** The last one picked, if it still exists, else the first. */
+  const pick = (all, key) => (all.includes(localStorage.getItem(key)) ? localStorage.getItem(key) : all[0])
+
+  async function load() {
     try {
-      environments = await api.environments()
-      envError = null
-      if (!route.env || !environments.includes(route.env)) {
-        const last = localStorage.getItem(LAST_ENV)
-        const fallback = environments.includes(last) ? last : environments[0]
-        if (fallback && !route.env) location.replace(listHash(fallback))
+      ;[projects, environments] = await Promise.all([api.projects(), api.environments()])
+      loadError = null
+      loaded = true
+      if (!route.project || !route.env) {
+        const p = route.project ?? pick(projects, LAST_PROJECT)
+        const e = route.env ?? pick(environments, LAST_ENV)
+        if (p && e) location.replace(listHash(p, e))
       }
     } catch (e) {
-      envError = e.message
+      loadError = e.message
     }
   }
 
   $effect(() => {
+    if (project && projects.includes(project)) localStorage.setItem(LAST_PROJECT, project)
     if (env && environments.includes(env)) localStorage.setItem(LAST_ENV, env)
   })
 
-  /** Switches environment, staying on the same feature (or the list). */
-  async function switchTo(value) {
-    if (value === '__new__') {
-      const name = prompt('Name of the new environment (lowercase letters, digits, -):', '')?.trim()
-      if (!name) return
-      try {
-        environments = await api.createEnvironment(name)
-      } catch (e) {
-        alert(e.message)
-        return
-      }
-      value = name
+  /** Asks for the name of a new project or environment and creates it; the name, or null. */
+  async function createNew(what, create) {
+    const name = prompt(`Name of the new ${what} (lowercase letters, digits, -):`, '')?.trim()
+    if (!name) return null
+    try {
+      await create(name)
+      await load()
+      return name
+    } catch (e) {
+      alert(e.message)
+      return null
     }
+  }
+
+  /** Another environment: the same page (feature, segments or list) there. */
+  async function switchEnvironment(value) {
+    if (value === '__new__') value = await createNew('environment', api.createEnvironment)
+    if (!value) return
     location.hash = route.name
-      ? featureHash(value, route.service, route.name)
+      ? featureHash(project, value, route.name)
       : route.page === 'segments'
-        ? segmentsHash(value)
-        : listHash(value)
+        ? segmentsHash(project, value)
+        : listHash(project, value)
+  }
+
+  /** Another project: its list of features (or segments) in the same environment. */
+  async function switchProject(value) {
+    if (value === '__new__') value = await createNew('project', api.createProject)
+    if (!value) return
+    location.hash = route.page === 'segments' ? segmentsHash(value, env) : listHash(value, env)
   }
 
   onMount(() => {
-    loadEnvironments()
+    load()
     const onHash = () => (route = parseHash(location.hash))
     window.addEventListener('hashchange', onHash)
     const close = subscribe({
       onChange: (change) => {
-        if (change.environment === route.env) changes++
+        if (change.project === route.project && change.environment === route.env) changes++
       },
-      onEnvironments: loadEnvironments,
+      onEnvironments: load,
+      onProjects: load,
       onConnection: (open) => {
         if (open && !connected) {
           changes++
-          loadEnvironments()
+          load()
         }
         connected = open
       }
@@ -80,19 +102,26 @@
 </script>
 
 <header class="topbar">
-  <a class="brand" href={env ? listHash(env) : '#/'}>Feature flags</a>
-  <div class="env-switch">
-    <span class="env-label">Environment</span>
-    <select
-      class:production={env?.startsWith('prod')}
-      value={env ?? ''}
-      onchange={(e) => switchTo(e.currentTarget.value)}
-      title="Every environment has its own flags"
-    >
-      {#if env && !environments.includes(env)}<option value={env}>{env} (unknown)</option>{/if}
-      {#each environments as name}<option value={name}>{name}</option>{/each}
-      <option value="__new__">+ New environment…</option>
-    </select>
+  <a class="brand" href={project && env ? listHash(project, env) : '#/'}>Feature flags</a>
+  <div class="switches">
+    <label class="switch-field">
+      <span>Project</span>
+      <select value={project ?? ''} onchange={(e) => switchProject(e.currentTarget.value)}
+        title="The features of a product, whichever apps use them">
+        {#if project && !projects.includes(project)}<option value={project}>{project} (unknown)</option>{/if}
+        {#each projects as name}<option value={name}>{name}</option>{/each}
+        <option value="__new__">+ New project…</option>
+      </select>
+    </label>
+    <label class="switch-field">
+      <span>Environment</span>
+      <select class:production={env?.startsWith('prod')} value={env ?? ''}
+        onchange={(e) => switchEnvironment(e.currentTarget.value)} title="Every environment has its own flags">
+        {#if env && !environments.includes(env)}<option value={env}>{env} (unknown)</option>{/if}
+        {#each environments as name}<option value={name}>{name}</option>{/each}
+        <option value="__new__">+ New environment…</option>
+      </select>
+    </label>
   </div>
   <span class="connection" class:live={connected} title="Changes on the server show up here live">
     {connected ? 'live' : 'reconnecting…'}
@@ -100,26 +129,28 @@
 </header>
 
 <main>
-  {#if envError}
-    <div class="alert error">{envError}</div>
-  {:else if !env}
+  {#if loadError}
+    <div class="alert error">{loadError}</div>
+  {:else if !loaded || !project || !env}
     <p class="muted">Loading…</p>
-  {:else if environments.length && !environments.includes(env)}
+  {:else if !projects.includes(project)}
+    <div class="alert error">There is no project '{project}'. Pick one at the top.</div>
+  {:else if !environments.includes(env)}
     <div class="alert error">There is no environment '{env}'. Pick one at the top.</div>
   {:else if route.name}
-    {#key `${env}/${route.service}/${route.name}`}
-      <FlagEditor {env} service={route.service} name={route.name} {changes} />
+    {#key `${project}/${env}/${route.name}`}
+      <FlagEditor {project} {env} name={route.name} {changes} />
     {/key}
   {:else}
     <nav class="tabs">
-      <a href={listHash(env)} class:active={route.page !== 'segments'}>Features</a>
-      <a href={segmentsHash(env)} class:active={route.page === 'segments'}>Segments</a>
+      <a href={listHash(project, env)} class:active={route.page !== 'segments'}>Features</a>
+      <a href={segmentsHash(project, env)} class:active={route.page === 'segments'}>Segments</a>
     </nav>
-    {#key `${env}/${route.page}`}
+    {#key `${project}/${env}/${route.page}`}
       {#if route.page === 'segments'}
-        <SegmentList {env} {changes} />
+        <SegmentList {project} {env} {changes} />
       {:else}
-        <FeatureList {env} {changes} />
+        <FeatureList {project} {env} {changes} />
       {/if}
     {/key}
   {/if}

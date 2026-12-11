@@ -9,7 +9,7 @@ object TypeCheckerSpec extends ZIOSpecDefault:
   /** A tuple feature over (account, cart) and a merchant, plus the ambient context `request`, as the SDK describes it. */
   private val json =
     """[
-      |  { "feature": "CrossBorder", "variation": { "type": "boolean", "default": false }, "fields": [
+      |  { "feature": "CrossBorder", "variation": { "type": "boolean", "fallback": false }, "fields": [
       |    { "kind": "account",  "name": "country", "type": "string" },
       |    { "kind": "account",  "name": "age",     "type": "int" },
       |    { "kind": "merchant", "name": "country", "type": "string" },

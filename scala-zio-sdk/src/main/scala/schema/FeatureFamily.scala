@@ -4,15 +4,15 @@ package schema
 import scala.quoted.*
 
 /** One case of a feature family: its name, the parts of its context (without the ambient context),
-  * the type of its variations and its default. */
+  * the type of its variations and its fallback. */
 final case class FeatureCase(
   name: String,
   parts: List[ContextPart],
   variationType: VariationType[Any],
-  default: Any
+  fallback: Any
 ):
   def variation: VariationDescription =
-    VariationDescription(variationType.name, variationType.encode(default), variationType.values)
+    VariationDescription(variationType.name, variationType.encode(fallback), variationType.values)
 
 /** The feature family F (an enum of Features): its cases in order (the order of FeatureCaseInfo.index).
   * Derive it with `given FeatureFamily[MyFeatures] = FeatureFamily.derived`. */
@@ -54,7 +54,7 @@ object FeatureFamily:
             ${ Expr(feature.name) },
             $parts,
             $variationType.asInstanceOf[VariationType[Any]],
-            $featureValue.default
+            $featureValue.fallback
           )
         }
       }

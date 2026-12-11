@@ -24,7 +24,7 @@ final class LiveFlagStore[F[_, _]] extends FlagStore[F]:
           case Right(entry)  => Right(entry)
           case Left(errors) =>
             Left(index -> s"Flag ${config.feature} is invalid, ${
-                if previous.contains(index) then "keeping its previous version" else "serving the default"
+                if previous.contains(index) then "keeping its previous version" else "serving the fallback"
               }: ${errors.mkString("; ")}")
       }
     }
