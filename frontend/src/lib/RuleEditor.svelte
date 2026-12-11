@@ -2,7 +2,7 @@
   import { getContext, untrack } from 'svelte'
   import { api } from './api.js'
   import { OPERATOR_LABELS, SEGMENT, operatorsOf, parseConditions, rulesText, usable, valueType } from './rules.js'
-  import { fieldRef, resolveField } from './flag.js'
+  import { TOTAL_WEIGHT, fieldRef, resolveField, variationLabel } from './flag.js'
   import ServeEditor from './ServeEditor.svelte'
   import ExperimentControls from './ExperimentControls.svelte'
 
@@ -21,6 +21,15 @@
   const lockedTitle = 'An experiment runs on this rule: stop it to change it'
   // Running experiments below this rule that it now takes contexts from (added, changed or moved above them)
   const takesFrom = $derived(bare ? [] : experiments?.above?.[index] ?? [])
+
+  // Folded: only the condition and what the rule serves (the editors stay, hidden, with their state)
+  let collapsed = $state(false)
+  const serves = $derived(
+    rule.rollout
+      ? rule.rollout.weights.filter((w) => w.weight > 0)
+          .map((w) => `${variationLabel(variations, w.variation, type)} ${+(w.weight * 100 / TOTAL_WEIGHT).toFixed(2)}%`).join(' / ')
+      : variationLabel(variations, rule.variation ?? 0, type)
+  )
 
   function blank() {
     // A comparable field first (the first field may be a list, which only has contains)
@@ -95,20 +104,36 @@
   }
 </script>
 
-<div class="rule" class:bare>
+<div class="rule" class:bare class:collapsed>
   <div class="rule-head">
     {#if !bare}
-      <b>Rule {index + 1}</b>
-      <input class="rule-name" placeholder="name it…" value={rule.description ?? ''}
-        oninput={(e) => (rule.description = e.currentTarget.value)} title="A name for people: EU customers, beta testers" />
-      <span class="serve-label">Serve</span>
-      <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} {locked} />
+      <button class="icon fold" title={collapsed ? 'Expand the rule' : 'Collapse the rule'} aria-expanded={!collapsed}
+        onclick={() => (collapsed = !collapsed)}>{collapsed ? '▸' : '▾'}</button>
+      {#if collapsed}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the fold button does it by keyboard -->
+        <div class="fold-summary" title="Expand the rule" onclick={() => (collapsed = false)}>
+          <div><b>Rule {index + 1}</b>{#if rule.description?.trim()} {rule.description.trim()}{/if}</div>
+          <code class="small rule-summary">{rule.rule || '—'}</code>
+          <div>
+            <span class="muted small">→ {serves}</span>
+            {#if locked}<span class="badge running">experiment running</span>{/if}
+          </div>
+        </div>
+      {:else}
+        <b>Rule {index + 1}</b>
+      {/if}
+      <span class="expanded-only">
+        <input class="rule-name" placeholder="name it…" value={rule.description ?? ''}
+          oninput={(e) => (rule.description = e.currentTarget.value)} title="A name for people: EU customers, beta testers" />
+        <span class="serve-label">Serve</span>
+        <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} {locked} />
+      </span>
     {/if}
     <span class="check {check.state}">
       <!-- In the builder a valid rule needs no mark; problems still show -->{#if check.state === 'ok'}{#if mode !== 'builder'}✓ valid{/if}{:else if check.state === 'checking'}checking…{:else if check.state === 'empty'}add a condition{:else if check.state === 'error'}✕ invalid{/if}
     </span>
     <div class="spacer"></div>
-    <div class="segmented">
+    <div class="segmented expanded-only">
       <button class:active={mode === 'builder'} onclick={toBuilder}>Builder</button>
       <button class:active={mode === 'text'} onclick={() => (mode = 'text')}>Text</button>
     </div>
@@ -119,6 +144,7 @@
     {/if}
   </div>
 
+  <div class="rule-body">
   <fieldset class="lockable" disabled={locked} title={locked ? lockedTitle : ''}>
   {#if mode === 'builder'}
     {#each conditions as condition, i}
@@ -218,4 +244,5 @@
     {@render experiment()}
   {/if}
 
+  </div>
 </div>

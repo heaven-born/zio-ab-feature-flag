@@ -17,9 +17,13 @@
     return variations.map((_, i) => ({ variation: i, weight: base + (i === 0 ? TOTAL_WEIGHT - base * n : 0) }))
   }
 
+  // The rollout left for one variation: switching back brings it back as it was (shares, Bucket by, seed...)
+  let lastRollout = null
+
   function toRollout() {
     if (serve.rollout) return
-    serve.rollout = { weights: evenWeights(), experiment: false }
+    const fits = lastRollout && lastRollout.weights.every((w) => w.variation < variations.length)
+    serve.rollout = fits ? lastRollout : { weights: evenWeights(), experiment: false }
     delete serve.variation
   }
 
@@ -27,6 +31,7 @@
   function toVariation() {
     if (!serve.rollout) return
     const top = serve.rollout.weights.reduce((a, b) => (b.weight > a.weight ? b : a), { variation: 0, weight: -1 })
+    lastRollout = $state.snapshot(serve.rollout)
     serve.variation = top.variation
     delete serve.rollout
   }
@@ -102,6 +107,7 @@
       <select value={serve.variation ?? 0} onchange={(e) => (serve.variation = Number(e.currentTarget.value))}>
         {#each variations as _, i}<option value={i}>{variationLabel(variations, i, type)}</option>{/each}
       </select>
+      <span class="as-select">variation</span>
     {/if}
   </label>
   </fieldset>

@@ -46,7 +46,7 @@
       Start experiment
     </button>
   {/if}
-  {#if mine.count > 0}
+  {#if mine.count > 0 && (serve.rollout || mine.running)}
     <a class="small" href={experimentsHash(ctx.project, ctx.env, { feature: ctx.feature, rule })}>
       {mine.count === 1 ? '1 experiment' : `${mine.count} experiments`} of this rule →
     </a>

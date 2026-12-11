@@ -75,7 +75,7 @@
 {:else if experiments && experiments.length === 0}
   <div class="empty">
     <h2>No experiments in {env} yet</h2>
-    <p>Start one from a rule of a flag that serves a percentage rollout (Advanced mode): <b>Start experiment</b>.</p>
+    <p>Start one from a rule of a flag that serves a percentage rollout: <b>Start experiment</b>.</p>
   </div>
 {:else if experiments}
   <table class="features">

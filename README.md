@@ -121,7 +121,7 @@ It only says so when it can prove it; what it cannot decide (two regular express
 An **experiment** tests the percentage rollout of a rule (or of the default rule), as in LaunchDarkly: it has a name, a
 hypothesis, the metrics that judge it (the primary one first) and iterations.
 
-- **Start** it from the rule, in the flag editor (Advanced mode, once the rollout is saved): *Start experiment*. The
+- **Start** it from the rule, in the flag editor (once the rollout is saved): *Start experiment*. The
   rollout is then marked as one, so the SDK sends exposures for it.
 - **A running experiment owns its rule.** Its condition, what it serves, its weights and Bucket by are locked in the
   editor, and the server refuses a save that would change them or delete the rule; only the rule's name and the

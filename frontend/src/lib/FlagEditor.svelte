@@ -8,8 +8,6 @@
   import VariationsEditor from './VariationsEditor.svelte'
   import RuleEditor from './RuleEditor.svelte'
   import ServeEditor from './ServeEditor.svelte'
-  import SimpleEditor from './SimpleEditor.svelte'
-  import { MODES, fits, reduce, simpler, simplest } from './modes.js'
 
   let { project, env, name, changes } = $props()
 
@@ -70,14 +68,15 @@
   })
   const fallthroughLocked = $derived(experiments.list.some((x) => x.rule === 'fallthrough' && x.status === 'running'))
 
-  // The editor's mode (modes.js): the one last picked for this flag, if it shows the flag, else the simplest that does
-  let mode = $state('basic')
-  let downgrade = $state(null) // { mode, config, dropped }: a switch to a simpler mode, waiting for a confirmation
-  const modeKey = () => `flag-mode:${project}/${env}/${name}`
   const type = $derived(view?.description.variation.type)
 
 
-  const normalized = (config) => JSON.stringify(stripEmpty(config))
+  // The flag as text, its keys sorted: an edit undone (a rollout switched off and back on) is no change
+  const sorted = (x) =>
+    Array.isArray(x) ? x.map(sorted)
+      : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sorted(x[k])]))
+      : x
+  const normalized = (config) => JSON.stringify(sorted(stripEmpty(config)))
   const dirty = $derived(draft !== null && normalized(draft) !== original)
   $effect(() => {
     experiments.saved = view?.flag?.config ?? null
@@ -120,12 +119,6 @@
       config.rules.forEach((r) => (r._key = nextKey++))
       draft = config
       generation++
-      const type = fresh.description.variation.type
-      const picked = localStorage.getItem(modeKey())
-      // A mode stored by an older UI (A/B) is not one any more
-      const known = MODES.some((m) => m.id === picked)
-      mode = known && fits(config, picked, type) ? picked : simplest(config, type)
-      downgrade = null
     }
     original = fresh.flag ? normalized(fresh.flag.config) : normalized(draft)
   }
@@ -183,27 +176,6 @@
   function flash(message) {
     notice = message
     setTimeout(() => (notice = null), 2500)
-  }
-
-  function switchMode(target) {
-    downgrade = null
-    if (target === mode) return
-    if (simpler(target, mode)) {
-      const reduced = reduce(draft, target, type)
-      if (reduced.dropped.length) {
-        downgrade = { mode: target, ...reduced }
-        return
-      }
-    }
-    setMode(target)
-  }
-
-  function setMode(target, config = null) {
-    if (config) draft = config
-    mode = target
-    localStorage.setItem(modeKey(), target)
-    downgrade = null
-    generation++
   }
 
   const hasTargets = (config) => (config.targets ?? []).some((t) => t.values.length > 0)
@@ -285,37 +257,11 @@
     {:else}
       <span>Everyone gets</span>
     {/if}
-    {#if mode === 'basic' && type === 'boolean'}
-      <code>false</code>
-    {:else}
-      <select bind:value={draft.offVariation} title="What the flag serves when it is off">
-        {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
-      </select>
-    {/if}
+    <select bind:value={draft.offVariation} title="What the flag serves when it is off">
+      {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
+    </select>
     {#if !draft.on}<span class="muted">(the off variation)</span>{/if}
   </div>
-
-  <div class="modes">
-    <div class="segmented">
-      {#each MODES as m}
-        <button class:active={mode === m.id} onclick={() => switchMode(m.id)}>{m.label}</button>
-      {/each}
-    </div>
-    <span class="muted small">{MODES.find((m) => m.id === mode).hint}</span>
-  </div>
-
-  {#if downgrade}
-    <div class="alert warn">
-      <b>{MODES.find((m) => m.id === downgrade.mode).label} cannot show everything this flag does.</b> Switching
-      resets:
-      <ul>{#each downgrade.dropped as d}<li>{d}</li>{/each}</ul>
-      <div class="row">
-        <button class="danger" onclick={() => setMode(downgrade.mode, downgrade.config)}>Switch and reset these</button>
-        <button onclick={() => (downgrade = null)}>Cancel</button>
-      </div>
-      <span class="muted small">Nothing is saved until you save; Discard brings the flag back.</span>
-    </div>
-  {/if}
 
   {#key generation}
     <section class="card">
@@ -338,13 +284,7 @@
       </div>
     {/if}
 
-    {#if mode === 'basic'}
-      <section class="card">
-        <SimpleEditor bind:config={draft} {type} {project} {env} feature={name} {fields} {segments}
-          nextKey={() => nextKey++} />
-      </section>
-    {:else}
-    <!-- Folded when no target is set, as the flag is loaded (or its mode switched): it stays as one leaves it -->
+    <!-- Folded when no target is set, as the flag is loaded: it stays as one leaves it -->
     <details class="card foldable" open={untrack(() => hasTargets(draft))}>
       <summary>
         <div>
@@ -396,7 +336,6 @@
       {/snippet}
       {#if !draft.fallthrough.rollout}{@render fallthroughExperiment()}{/if}
     </section>
-    {/if}
   {/key}
 
   <section class="card">
