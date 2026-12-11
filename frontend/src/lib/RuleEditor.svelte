@@ -4,6 +4,7 @@
   import { OPERATOR_LABELS, SEGMENT, operatorsOf, parseConditions, rulesText, usable, valueType } from './rules.js'
   import { fieldRef, resolveField } from './flag.js'
   import ServeEditor from './ServeEditor.svelte'
+  import ExperimentControls from './ExperimentControls.svelte'
 
   let {
     rule = $bindable(), index = 0, count = 1, project, env, feature, fields, variations, type, segments, onmove, onremove,
@@ -89,6 +90,8 @@
   <div class="rule-head">
     {#if !bare}
       <b>Rule {index + 1}</b>
+      <input class="rule-name" placeholder="name it…" value={rule.description ?? ''}
+        oninput={(e) => (rule.description = e.currentTarget.value)} title="A name for people: EU customers, beta testers" />
       <span class="serve-label">Serve</span>
       <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} />
     {/if}
@@ -180,8 +183,14 @@
     <ul class="field-error">{#each check.errors as e}<li>{e}</li>{/each}</ul>
   {/if}
 
+  {#snippet experiment()}
+    <ExperimentControls rule={rule.id ?? null} serve={rule} {variations} {type}
+      label={rule.description?.trim() || `Rule ${index + 1}`} />
+  {/snippet}
   {#if !bare && rule.rollout}
-    <ServeEditor part="rollout" bind:serve={rule} {variations} {fields} {type} />
+    <ServeEditor part="rollout" bind:serve={rule} {variations} {fields} {type} footer={experiment} />
+  {:else if !bare}
+    {@render experiment()}
   {/if}
 
 </div>

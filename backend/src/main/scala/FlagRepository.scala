@@ -82,8 +82,9 @@ final class FlagRepository(db: Db):
       }
     }
 
-  /** Saves the flag of a feature of the project in the environment, as the next version. */
-  def save(project: ProjectName, environment: EnvironmentName, config: FlagConfig): Task[Unit] =
+  /** Saves the flag of a feature of the project in the environment, as the next version; then `also`, in the same
+    * transaction (the experiments of the flag). */
+  def save[A](project: ProjectName, environment: EnvironmentName, config: FlagConfig)(also: Connection => A): Task[A] =
     db.transaction { c =>
       val statement = c.prepareStatement(
         """insert into flags (project, environment, feature, config, version, updated_at) values (?, ?, ?, ?::jsonb, 1, now())
@@ -95,7 +96,11 @@ final class FlagRepository(db: Db):
       statement.setString(3, config.feature.value)
       statement.setString(4, config.toJson)
       statement.executeUpdate()
+      also(c)
     }
+
+  /** Runs `f` in a transaction of its own. */
+  def transaction[A](f: Connection => A): Task[A] = db.transaction(f)
 
   def deleteFlag(project: ProjectName, environment: EnvironmentName, feature: FeatureName): Task[Boolean] =
     db.transaction(c => delete(c, "delete from flags where project = ? and environment = ? and feature = ?", project.value, environment.value, feature.value))

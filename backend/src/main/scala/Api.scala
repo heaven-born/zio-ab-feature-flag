@@ -127,13 +127,31 @@ object Api:
     Method.POST / scope / "events" -> handler { (p: String, e: String, request: Request) =>
       respond(scoped(p, e).zip(body[EventBatch](request)).flatMap((project, env, batch) => analytics(_.ingest(project, env, batch))).as(Errors(Nil)))
     },
-    Method.GET / scope / "features" / string("name") / "results" -> handler { (p: String, e: String, n: String, request: Request) =>
-      request.queryParam("metric") match
-        case Some(metric) =>
-          val since = request.queryParam("since").flatMap(_.toLongOption)
-          respond(scoped(p, e, n).flatMap((project, env, name) => analytics(_.results(project, env, name, metric, since))))
-        case None =>
-          ZIO.succeed(Response.json(Errors(List("The query parameter 'metric' is required")).toJson).status(Status.BadRequest))
+    // Experiments: all of them (or a feature's: ?feature=), one, started on a rule, stopped, edited, and the results
+    // of an iteration (?iteration=, by default the last; ?metric=, by default the primary one)
+    Method.GET / scope / "experiments" -> handler { (p: String, e: String, request: Request) =>
+      val feature = request.queryParam("feature")
+      respond(
+        scoped(p, e).zip(ZIO.foreach(feature)(named(FeatureName.parse, _)))
+          .flatMap((project, env, f) => flags(_.experiments(project, env, f)))
+      )
+    },
+    Method.GET / scope / "experiments" / string("id") -> handler { (p: String, e: String, id: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => flags(_.experiment(project, env, id))))
+    },
+    Method.POST / scope / "features" / string("name") / "experiments" -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(scoped(p, e, n).zip(body[ExperimentStart](request)).flatMap((project, env, name, start) => flags(_.startExperiment(project, env, name, start))))
+    },
+    Method.POST / scope / "experiments" / string("id") / "stop" -> handler { (p: String, e: String, id: String, request: Request) =>
+      respond(scoped(p, e).zip(body[ExperimentStop](request)).flatMap((project, env, stop) => flags(_.stopExperiment(project, env, id, stop))))
+    },
+    Method.PUT / scope / "experiments" / string("id") -> handler { (p: String, e: String, id: String, request: Request) =>
+      respond(scoped(p, e).zip(body[ExperimentEdit](request)).flatMap((project, env, edit) => flags(_.editExperiment(project, env, id, edit))))
+    },
+    Method.GET / scope / "experiments" / string("id") / "results" -> handler { (p: String, e: String, id: String, request: Request) =>
+      val iteration = request.queryParam("iteration").flatMap(_.toIntOption)
+      val metric = request.queryParam("metric").filter(_.nonEmpty)
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.results(project, env, id, iteration, metric))))
     },
     Method.GET / "api" / "events" -> handler { (_: Request) =>
       def scoped(project: ProjectName, env: EnvironmentName, extra: String = "") =
@@ -145,6 +163,7 @@ object Api:
           case Change.Metadata(project, env) => event("change", scoped(project, env))
           case Change.Flags(project, env)    => event("change", scoped(project, env))
           case Change.Segments(project, env) => event("change", scoped(project, env, ""","segments":true"""))
+          case Change.Experiments(project, env) => event("change", scoped(project, env, ""","experiments":true"""))
         })
       )
     },

@@ -1,0 +1,104 @@
+<script>
+  import { untrack } from 'svelte'
+  import { api, experimentHash, experimentsHash, featureHash } from './api.js'
+  import { ruleLabel, shortDate } from './experiments.js'
+
+  /** The experiments of a project in an environment, running and stopped, with a search: by name, feature, rule,
+    * hypothesis or metric. `query`: from the address (q, status, feature, rule), so a rule can link to its own. */
+  let { project, env, changes, query = {} } = $props()
+
+  let experiments = $state(null)
+  let error = $state(null)
+  let search = $state(untrack(() => query.q ?? ''))
+  let status = $state(untrack(() => query.status ?? 'all'))
+  const feature = $derived(query.feature ?? null)
+  const rule = $derived(query.rule ?? null)
+
+  $effect(() => {
+    changes
+    load()
+  })
+
+  async function load() {
+    try {
+      experiments = await api.experiments(project, env)
+      error = null
+    } catch (e) {
+      error = e.message
+    }
+  }
+
+  const current = (x) => x.iterations[x.iterations.length - 1]
+
+  const shown = $derived(
+    (experiments ?? [])
+      .filter((x) => status === 'all' || x.status === status)
+      .filter((x) => !feature || x.feature === feature)
+      .filter((x) => !rule || x.rule === rule)
+      .filter((x) => {
+        const words = search.trim().toLowerCase()
+        if (!words) return true
+        const s = current(x).snapshot
+        const text = [x.name, x.feature, x.hypothesis, ruleLabel(s), s.condition ?? '', ...x.metrics].join(' ').toLowerCase()
+        return words.split(/\s+/).every((w) => text.includes(w))
+      })
+      .sort((a, b) => (a.status === b.status ? current(b).startedAt - current(a).startedAt : a.status === 'running' ? -1 : 1))
+  )
+
+  /** Drops a filter of the address (feature, rule). */
+  function without(key) {
+    const { [key]: _, ...rest } = { ...query, q: search, status: status === 'all' ? '' : status }
+    if (key === 'feature') delete rest.rule
+    location.hash = experimentsHash(project, env, rest)
+  }
+</script>
+
+<div class="page-head">
+  <h1>Experiments <span class="muted env-title">of {project} in {env}</span></h1>
+</div>
+
+<div class="experiments-filters">
+  <input class="search" placeholder="Search by name, feature, rule, hypothesis, metric" bind:value={search} />
+  <select bind:value={status}>
+    <option value="all">running and stopped</option>
+    <option value="running">running</option>
+    <option value="stopped">stopped</option>
+  </select>
+  {#if feature}<span class="chip">feature {feature}<button title="All features" onclick={() => without('feature')}>×</button></span>{/if}
+  {#if rule}<span class="chip">{rule === 'fallthrough' ? 'default rule' : `rule ${rule}`}<button title="All rules" onclick={() => without('rule')}>×</button></span>{/if}
+</div>
+
+{#if error}<div class="alert error">{error}</div>{/if}
+
+{#if experiments === null && !error}
+  <p class="muted">Loading…</p>
+{:else if experiments && experiments.length === 0}
+  <div class="empty">
+    <h2>No experiments in {env} yet</h2>
+    <p>Start one from a rule of a flag that serves a percentage rollout (Advanced mode): <b>Start experiment</b>.</p>
+  </div>
+{:else if experiments}
+  <table class="features">
+    <thead>
+      <tr><th>Experiment</th><th>Status</th><th>Feature</th><th>Rule</th><th>Primary metric</th><th>Started</th><th>Iterations</th></tr>
+    </thead>
+    <tbody>
+      {#each shown as x (x.id)}
+        {@const s = current(x).snapshot}
+        <tr onclick={() => (location.hash = experimentHash(project, env, x.id))}>
+          <td>
+            <a class="name" href={experimentHash(project, env, x.id)}>{x.name}</a>
+            {#if x.hypothesis}<div class="muted small">{x.hypothesis}</div>{/if}
+          </td>
+          <td><span class="badge {x.status}">{x.status}</span></td>
+          <td><a href={featureHash(project, env, x.feature)} onclick={(e) => e.stopPropagation()}>{x.feature}</a></td>
+          <td>{ruleLabel(s)}{#if s.condition}<div class="muted small mono">{s.condition}</div>{/if}</td>
+          <td>{x.metrics[0] ?? '—'}</td>
+          <td class="muted small">{shortDate(current(x).startedAt)}{#if current(x).stoppedAt} – {shortDate(current(x).stoppedAt)}{/if}</td>
+          <td>{x.iterations.length}</td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+  {#if shown.length === 0}<p class="muted">No experiment matches.</p>{/if}
+{/if}

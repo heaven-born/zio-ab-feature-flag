@@ -1,10 +1,10 @@
 <script>
-  import { untrack } from 'svelte'
+  import { setContext, untrack } from 'svelte'
   import { api, listHash } from './api.js'
-  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
+  import { ago, clone, experimentChanges, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
   import PreviewPanel from './PreviewPanel.svelte'
-  import ExperimentResults from './ExperimentResults.svelte'
+  import ExperimentControls from './ExperimentControls.svelte'
   import VariationsEditor from './VariationsEditor.svelte'
   import RuleEditor from './RuleEditor.svelte'
   import ServeEditor from './ServeEditor.svelte'
@@ -25,6 +25,10 @@
   let segments = $state([])
   let nextKey = 0
 
+  // The experiments of the flag, for the rules (ExperimentControls): starting or stopping one needs the flag saved
+  const experiments = $state({ project, env, feature: name, list: [], metrics: [], fields: [], blocked: null, reload: () => load() })
+  setContext('experiments', experiments)
+
   // The editor's mode (modes.js): the one last picked for this flag, if it shows the flag, else the simplest that does
   let mode = $state('basic')
   let downgrade = $state(null) // { mode, config, dropped }: a switch to a simpler mode, waiting for a confirmation
@@ -34,6 +38,9 @@
 
   const normalized = (config) => JSON.stringify(stripEmpty(config))
   const dirty = $derived(draft !== null && normalized(draft) !== original)
+  $effect(() => {
+    experiments.blocked = dirty ? 'Save or discard your changes first' : !view?.flag ? 'Create the flag first' : null
+  })
   const fields = $derived(view?.description.fields ?? [])
   const kinds = $derived([...new Set(fields.map((f) => f.kind))])
 
@@ -44,8 +51,16 @@
 
   async function load() {
     try {
-      const [fresh, allSegments] = await Promise.all([api.feature(project, env, name), api.segments(project, env)])
+      const [fresh, allSegments, list, metrics] = await Promise.all([
+        api.feature(project, env, name),
+        api.segments(project, env),
+        api.experiments(project, env, name),
+        api.metrics(project, env)
+      ])
       segments = allSegments
+      experiments.list = list
+      experiments.metrics = metrics
+      experiments.fields = fresh.description.fields
       loadError = null
       if (view && dirty && fresh.flag?.version !== view.flag?.version) pending = fresh
       else apply(fresh)
@@ -80,6 +95,15 @@
   }
 
   async function save() {
+    const changes = experimentChanges(view.flag?.config, stripEmpty(draft))
+    if (changes.length > 0) {
+      const lines = changes.map((c) =>
+        c.what === 'restarts'
+          ? `• ${c.name}: the experiment restarts (changed: ${c.reasons.join(', ')}). Its results count again from now; the units seen so far are left out.`
+          : `• ${c.name}: the experiment ends (${c.reasons.join(', ')}).`
+      )
+      if (!confirm(`Saving changes running experiments:\n\n${lines.join('\n')}\n\nSave anyway?`)) return
+    }
     saving = true
     saveErrors = []
     try {
@@ -318,8 +342,15 @@
       <p class="muted">Served when the flag is on and no rule matches.</p>
       <div class="serve-line">
         <span class="label">Serve</span>
-        <ServeEditor bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} />
+        <ServeEditor part="choice" bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} />
       </div>
+      {#if draft.fallthrough.rollout}
+        <ServeEditor part="rollout" bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} footer={fallthroughExperiment} />
+      {/if}
+      {#snippet fallthroughExperiment()}
+        <ExperimentControls rule="fallthrough" serve={draft.fallthrough} variations={draft.variations} {type} label="Default rule" />
+      {/snippet}
+      {#if !draft.fallthrough.rollout}{@render fallthroughExperiment()}{/if}
     </section>
     {/if}
   {/key}
@@ -330,9 +361,7 @@
     <PreviewPanel {project} {env} {name} {fields} {type} config={draft} />
   </section>
 
-  {#if view.flag}
-    <ExperimentResults {project} {env} {name} {type} flag={view.flag} />
-  {/if}
+
 
   <section class="card">
     <h2>Context</h2>

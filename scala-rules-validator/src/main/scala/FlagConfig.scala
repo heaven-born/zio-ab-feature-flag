@@ -55,13 +55,25 @@ object Serve:
   *  - `bucketBy`: a string or int field (`kind.name`, or a bare name when unambiguous); by default the key attribute
   *    of the feature, when it has exactly one.
   *  - `seed`: set it to reshuffle every bucket, e.g. when an experiment restarts.
-  *  - `experiment`: the rollout is an experiment, so its evaluations report `inExperiment` (for analytics). */
+  *  - `experiment`: the rollout is an experiment, so its evaluations report `inExperiment` (for analytics);
+  *  - `control`: the variation the others of the experiment are compared with (what was served before); by default
+  *    the first variation the rollout serves. It must have a share of the rollout;
+  *  - `startedAt`: when the experiment started (epoch ms), set by the server (FlagConfig.withExperimentStarts): its
+  *    results count from then. */
 final case class Rollout(
   weights: List[WeightedVariation],
   bucketBy: Option[String] = None,
   seed: Option[Long] = None,
-  experiment: Boolean = false
-)
+  experiment: Boolean = false,
+  control: Option[Int] = None,
+  startedAt: Option[Long] = None
+):
+  /** Who gets which variation is the same in both: same weights, bucketing field and seed. */
+  def assignsLike(other: Rollout): Boolean = weights == other.weights && bucketBy == other.bucketBy && seed == other.seed
+
+  /** The control of the experiment: `control`, else the first variation with a share. */
+  def controlVariation: Int =
+    control.orElse(weights.find(_.weight > 0).orElse(weights.headOption).map(_.variation)).getOrElse(0)
 
 object Rollout:
   given JsonCodec[Rollout] = DeriveJsonCodec.gen
@@ -73,8 +85,15 @@ object WeightedVariation:
 
 /** A rule of a flag: when its condition matches, the flag serves a `variation` (its index) or a `rollout`.
   * `id`: stable while the rule lives, whatever its position (rules move, others come and go), so the analytics of an
-  * experiment stay with its rule. The server gives one to a rule that has none. */
-final case class FlagRule(rule: String, variation: Option[Int] = None, rollout: Option[Rollout] = None, id: Option[RuleId] = None):
+  * experiment stay with its rule. The server gives one to a rule that has none.
+  * `description`: a name for people ("EU customers"), shown in the UI and in the experiments of the rule. */
+final case class FlagRule(
+  rule: String,
+  variation: Option[Int] = None,
+  rollout: Option[Rollout] = None,
+  id: Option[RuleId] = None,
+  description: Option[String] = None
+):
   def serve: Serve = Serve(variation, rollout)
 
 object FlagRule:
@@ -113,6 +132,29 @@ object FlagConfig:
       (done :+ rule.copy(id = Some(id)), taken + id)
     }
     config.copy(rules = rules.toList)
+
+  /** The flag with the start of each of its experiments (Rollout.startedAt), for a server saving it over `previous`
+    * (the flag as stored). An experiment keeps its start while who gets which variation stays the same: the same
+    * rule (by id) with the same condition, and a rollout that assigns alike (weights, bucketBy, seed). Turning it on,
+    * or changing any of these, starts it again at `now`; other changes (its control, other rules, targets) do not.
+    * `storedSince`: the start of an experiment stored without one. Rules need their ids (withRuleIds). */
+  def withExperimentStarts(config: FlagConfig, previous: Option[FlagConfig], now: Long, storedSince: Long): FlagConfig =
+    def before(rule: RuleRef): Option[(Option[String], Rollout)] = previous.flatMap { p =>
+      rule match
+        case RuleRef.Fallthrough => p.fallthrough.rollout.map(None -> _)
+        case RuleRef.Rule(id)    => p.rules.find(_.id.contains(id)).flatMap(r => r.rollout.map(Some(r.rule) -> _))
+    }
+    def started(rule: Option[RuleRef], condition: Option[String], rollout: Rollout): Rollout =
+      if !rollout.experiment then rollout.copy(startedAt = None)
+      else
+        val kept = rule.flatMap(before).collect {
+          case (c, old) if old.experiment && c == condition && old.assignsLike(rollout) => old.startedAt.getOrElse(storedSince)
+        }
+        rollout.copy(startedAt = Some(kept.getOrElse(now)))
+    config.copy(
+      rules = config.rules.map(r => r.copy(rollout = r.rollout.map(started(r.id.map(RuleRef.Rule(_)), Some(r.rule), _)))),
+      fallthrough = config.fallthrough.copy(rollout = config.fallthrough.rollout.map(started(Some(RuleRef.Fallthrough), None, _)))
+    )
 
 /** A checked Serve: a variation, or a rollout whose field is resolved and whose weights are valid. */
 enum CheckedServe:
@@ -211,7 +253,12 @@ object FlagChecker:
             if total == Bucketing.TotalWeight then Nil
             else List(s"$what: weights sum to $total, not ${Bucketing.TotalWeight} (100%)")
           }
-      val errors = fieldErrors ++ weightErrors
+      val controlErrors = rollout.control.toList.flatMap { c =>
+        if !rollout.weights.exists(w => w.variation == c && w.weight > 0) then
+          List(s"$what: the control, variation $c, has no share of the rollout")
+        else Nil
+      }
+      val errors = fieldErrors ++ weightErrors ++ controlErrors
       if errors.nonEmpty then Left(errors)
       else Right(CheckedServe.Percentage(field.toOption.get, rollout.weights, rollout.seed, rollout.experiment))
 

@@ -54,7 +54,8 @@ object FlagCheckerSpec extends ZIOSpecDefault:
         rules = List(
           FlagRule("age >= 18", rollout(0 -> 50000, 3 -> 40000)),
           FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("age"))),
-          FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("nope")))
+          FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("nope"))),
+          FlagRule("age >= 18", rollout(0 -> 100000, 1 -> 0).copy(experiment = true, control = Some(1)))
         ),
         fallthrough = Serve(Some(0), Some(rollout(0 -> 100000)))
       )
@@ -66,6 +67,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
             "Rule 1 rollout weight 1: no variation 3 (there are 2)",
             "Rule 1 rollout: weights sum to 90000, not 100000 (100%)",
             "Rule 3 rollout: Unknown field 'nope'",
+            "Rule 4 rollout: the control, variation 1, has no share of the rollout",
             "Fallthrough: serves either a variation or a rollout"
           )
         )
@@ -142,6 +144,20 @@ object FlagCheckerSpec extends ZIOSpecDefault:
         VariationTypeName.fits("double", Json.Num(3)).isRight,
         VariationTypeName.fits("boolean", Json.Str("true")).isLeft,
         VariationTypeName.fits("json", Json.Obj("a" -> Json.Num(1))).isRight
+      )
+    },
+    test("an experiment keeps its start until who gets which variation changes") {
+      val split = Rollout(List(WeightedVariation(0, 50000), WeightedVariation(1, 50000)), experiment = true)
+      val stored = FlagConfig.withExperimentStarts(good.copy(fallthrough = Serve.rollout(split)), None, now = 100, storedSince = 0)
+      def save(f: Rollout => Rollout) =
+        FlagConfig.withExperimentStarts(stored.copy(fallthrough = Serve.rollout(f(split))), Some(stored), now = 200, storedSince = 0)
+          .fallthrough.rollout.flatMap(_.startedAt)
+      assertTrue(
+        stored.fallthrough.rollout.flatMap(_.startedAt) == Some(100L),
+        save(_.copy(control = Some(1))) == Some(100L),
+        save(_.copy(weights = List(WeightedVariation(0, 10000), WeightedVariation(1, 90000)))) == Some(200L),
+        save(_.copy(seed = Some(7))) == Some(200L),
+        save(_.copy(experiment = false)) == None
       )
     }
   )

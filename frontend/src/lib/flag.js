@@ -58,6 +58,7 @@ function remapVariations(config, variations, indexOf) {
       const weights = variations.map(() => 0)
       for (const w of s.rollout.weights) weights[index(w.variation)] += w.weight
       s.rollout.weights = weights.map((weight, variation) => ({ variation, weight }))
+      if (s.rollout.control !== undefined) s.rollout.control = index(s.rollout.control)
     }
   }
   config.offVariation = index(config.offVariation)
@@ -101,6 +102,8 @@ export function removeVariation(config, index) {
     if (s.variation !== undefined) s.variation = shift(s.variation)
     if (s.rollout) {
       s.rollout.weights = s.rollout.weights.filter((w) => w.variation !== index).map((w) => ({ ...w, variation: shift(w.variation) }))
+      if (s.rollout.control === index) delete s.rollout.control
+      else if (s.rollout.control !== undefined) s.rollout.control = shift(s.rollout.control)
     }
   }
 }
@@ -142,7 +145,10 @@ export function resolveField(fields, ref) {
 
 export function stripEmpty(config) {
   const copy = clone(config)
-  for (const rule of copy.rules) delete rule._key
+  for (const rule of copy.rules) {
+    delete rule._key
+    if (!rule.description?.trim()) delete rule.description
+  }
   copy.targets = (copy.targets ?? []).filter((t) => t.values.length > 0)
   for (const t of copy.targets) if (!t.attribute) delete t.attribute
   if (copy.targets.length === 0) delete copy.targets
@@ -154,4 +160,31 @@ export function stripEmpty(config) {
     } else delete s.rollout
   }
   return copy
+}
+
+/** The running experiments of the saved flag that saving the draft restarts or ends, as the server decides
+  * (FlagConfig.withExperimentStarts): an experiment restarts when its weights, bucketing field, seed or rule condition
+  * change, and ends when its rule is deleted or its rollout is no longer an experiment. [{ name, what, reasons }] */
+export function experimentChanges(saved, draft) {
+  if (!saved) return []
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  const weights = (r) => r.weights.map((w) => ({ variation: w.variation, weight: w.weight }))
+  const running = [
+    ...saved.rules.filter((r) => r.id && r.rollout?.experiment).map((r) => ({ rule: r, rollout: r.rollout })),
+    ...(saved.fallthrough.rollout?.experiment ? [{ rule: null, rollout: saved.fallthrough.rollout }] : [])
+  ]
+  return running.flatMap(({ rule, rollout }) => {
+    const index = rule ? draft.rules.findIndex((r) => r.id === rule.id) : -1
+    const name = rule ? (index >= 0 ? `Rule ${index + 1}` : 'A deleted rule') : 'Default rule'
+    if (rule && index < 0) return [{ name, what: 'ends', reasons: ['its rule is deleted'] }]
+    const now = rule ? draft.rules[index].rollout : draft.fallthrough.rollout
+    if (!now?.experiment) return [{ name, what: 'ends', reasons: [now ? 'no longer an experiment' : 'no longer a rollout'] }]
+    const reasons = [
+      !same(weights(rollout), weights(now)) && 'weights',
+      !same(rollout.bucketBy || null, now.bucketBy || null) && 'Bucket by',
+      !same(rollout.seed ?? null, now.seed === '' ? null : now.seed ?? null) && 'seed',
+      rule && rule.rule !== draft.rules[index].rule && 'condition'
+    ].filter(Boolean)
+    return reasons.length ? [{ name, what: 'restarts', reasons }] : []
+  })
 }

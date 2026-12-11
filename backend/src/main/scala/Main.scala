@@ -11,13 +11,15 @@ object Main extends ZIOAppDefault:
   private val port = sys.env.get("PORT").map(_.toInt).getOrElse(8080)
 
   def run =
-    (ZIO.logInfo(s"Feature flag backend on http://localhost:$port") *> Server.serve(Api.routes))
+    (ZIO.serviceWithZIO[FlagService](_.reconcileExperiments) *>
+      ZIO.logInfo(s"Feature flag backend on http://localhost:$port") *> Server.serve(Api.routes))
       .provide(
         // Bodies up to 10 MB: batches of analytics events
         Server.defaultWith(_.port(port).idleTimeout(zio.Duration.Infinity).disableRequestStreaming(10 * 1024 * 1024)),
         ZLayer.succeed(DbConfig.fromEnv),
         Db.layer,
         FlagRepository.layer,
+        ExperimentRepository.layer,
         FlagService.layer,
         ZLayer.succeed(ClickHouseConfig.fromEnv),
         ClickHouse.layer,

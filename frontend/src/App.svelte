@@ -1,10 +1,12 @@
 <script>
   import { onMount } from 'svelte'
-  import { api, featureHash, listHash, metricsHash, parseHash, segmentsHash, subscribe } from './lib/api.js'
+  import { api, experimentsHash, featureHash, listHash, metricsHash, parseHash, segmentsHash, subscribe } from './lib/api.js'
   import FeatureList from './lib/FeatureList.svelte'
   import FlagEditor from './lib/FlagEditor.svelte'
   import SegmentList from './lib/SegmentList.svelte'
   import MetricList from './lib/MetricList.svelte'
+  import ExperimentList from './lib/ExperimentList.svelte'
+  import ExperimentPage from './lib/ExperimentPage.svelte'
 
   const LAST_PROJECT = 'abff.project'
   const LAST_ENV = 'abff.environment'
@@ -59,22 +61,26 @@
     }
   }
 
-  /** Another environment: the same page (feature, segments or list) there. */
+  /** The list page of the current page (an experiment's is the experiments) in a project and an environment. */
+  function listOf(project, env) {
+    if (route.page === 'segments') return segmentsHash(project, env)
+    if (route.page === 'metrics') return metricsHash(project, env)
+    if (route.page === 'experiments' || route.page === 'experiment') return experimentsHash(project, env)
+    return listHash(project, env)
+  }
+
+  /** Another environment: the same feature there, or the same list. */
   async function switchEnvironment(value) {
     if (value === '__new__') value = await createNew('environment', api.createEnvironment)
     if (!value) return
-    location.hash = route.name
-      ? featureHash(project, value, route.name)
-      : route.page === 'segments'
-        ? segmentsHash(project, value)
-        : listHash(project, value)
+    location.hash = route.name ? featureHash(project, value, route.name) : listOf(project, value)
   }
 
-  /** Another project: its list of features (or segments) in the same environment. */
+  /** Another project: the same list (features, segments...) in the same environment. */
   async function switchProject(value) {
     if (value === '__new__') value = await createNew('project', api.createProject)
     if (!value) return
-    location.hash = route.page === 'segments' ? segmentsHash(value, env) : listHash(value, env)
+    location.hash = listOf(value, env)
   }
 
   onMount(() => {
@@ -142,17 +148,24 @@
     {#key `${project}/${env}/${route.name}`}
       <FlagEditor {project} {env} name={route.name} {changes} />
     {/key}
+  {:else if route.page === 'experiment'}
+    {#key `${project}/${env}/${route.id}`}
+      <ExperimentPage {project} {env} id={route.id} {changes} />
+    {/key}
   {:else}
     <nav class="tabs">
       <a href={listHash(project, env)} class:active={!route.page}>Features</a>
       <a href={segmentsHash(project, env)} class:active={route.page === 'segments'}>Segments</a>
       <a href={metricsHash(project, env)} class:active={route.page === 'metrics'}>Metrics</a>
+      <a href={experimentsHash(project, env)} class:active={route.page === 'experiments'}>Experiments</a>
     </nav>
-    {#key `${project}/${env}/${route.page}`}
+    {#key `${project}/${env}/${route.page}/${JSON.stringify(route.query ?? {})}`}
       {#if route.page === 'segments'}
         <SegmentList {project} {env} {changes} />
       {:else if route.page === 'metrics'}
         <MetricList {project} {env} />
+      {:else if route.page === 'experiments'}
+        <ExperimentList {project} {env} {changes} query={route.query} />
       {:else}
         <FeatureList {project} {env} {changes} />
       {/if}

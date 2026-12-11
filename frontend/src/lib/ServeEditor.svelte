@@ -2,8 +2,9 @@
   import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel } from './flag.js'
 
   /** What a rule or the default rule serves: { variation } or { rollout }.
-    * part: 'choice' (the radios and the variation), 'rollout' (the percentages, when a rollout) or both. */
-  let { serve = $bindable(), variations, fields, type, part = 'both' } = $props()
+    * part: 'choice' (the radios and the variation), 'rollout' (the percentages, when a rollout) or both.
+    * footer: shown at the bottom of the rollout box (the experiment on it). */
+  let { serve = $bindable(), variations, fields, type, part = 'both', footer = null } = $props()
 
   const key = $derived(keyField(fields))
   const group = `serve-${nextGroup++}` // the radios of this editor
@@ -74,10 +75,15 @@
     else delete serve.rollout.bucketBy
   }
 
-  function setSeed(text) {
-    if (text === '') delete serve.rollout.seed
-    else serve.rollout.seed = parseInt(text, 10)
+  // The control of an experiment: the variation the others are compared with. By default the first one with a share.
+  const served = $derived(variations.map((_, i) => i).filter((i) => weightOf(i) > 0))
+  const control = $derived(serve.rollout?.control ?? served[0] ?? 0)
+  const controlLost = $derived(serve.rollout?.control !== undefined && !served.includes(serve.rollout.control))
+
+  function setControl(value) {
+    serve.rollout.control = Number(value)
   }
+
 </script>
 
 <script module>
@@ -122,7 +128,15 @@
         <button class="link" onclick={() => (serve.rollout.weights = evenWeights())}>split evenly</button>
       </div>
       {#if serve.rollout}
+      {@const unitLabel = serve.rollout.bucketBy ?? (key ? `${key.kind}.${key.name}` : 'the key')}
       <div class="rollout-options">
+        {#if serve.rollout.experiment}
+          <span class="muted small" title="Set when the experiment started; changing them would restart it">
+            by {unitLabel}{#if serve.rollout.seed != null}, seed {serve.rollout.seed}{/if} · set by the experiment
+          </span>
+        {:else}
+        <details class="bucketing">
+          <summary class="muted small" title={serve.rollout.seed != null ? "The seed of a past experiment: a new one is set by starting one" : ""}>by {unitLabel}{#if serve.rollout.seed != null}, seed {serve.rollout.seed}{/if}</summary>
         <label>
           Bucket by
           <select value={serve.rollout.bucketBy ?? ''} onchange={(e) => setBucketBy(e.currentTarget.value)}>
@@ -130,16 +144,20 @@
             {#each bucketFields(fields) as f}<option value="{f.kind}.{f.name}">{f.kind}.{f.name} · {f.type}</option>{/each}
           </select>
         </label>
-        <label title="Set a new seed to reshuffle who gets what, e.g. to restart an experiment">
-          Seed
-          <input type="number" step="1" placeholder="none" value={serve.rollout.seed ?? ''} oninput={(e) => setSeed(e.currentTarget.value)} />
-        </label>
-        <label class="check-label" title="Evaluations report inExperiment, for the experiment's analytics">
-          <input type="checkbox" bind:checked={serve.rollout.experiment} />
-          Experiment
-        </label>
+        </details>
+        {/if}
+        {#if serve.rollout.experiment}
+          <label title="The variation the others are compared with: what was served before the experiment">
+            Control
+            <select class:bad={controlLost} value={control} onchange={(e) => setControl(e.currentTarget.value)}>
+              {#if controlLost}<option value={control}>{variationLabel(variations, control, type)} (no share)</option>{/if}
+              {#each served as i}<option value={i}>{variationLabel(variations, i, type)}</option>{/each}
+            </select>
+          </label>
+        {/if}
       </div>
       {/if}
+      {#if footer}<div class="rollout-footer">{@render footer()}</div>{/if}
     </div>
   {/if}
 </div>

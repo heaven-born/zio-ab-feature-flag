@@ -110,6 +110,23 @@ Every rule has an `id`, given by the server when the rule is saved without one (
 It stays while the rule lives, wherever the rule moves, so an experiment's exposures stay with its rule: the SDK sends
 the rule id (or `fallthrough`), and the results show where that rule is now, or that it was deleted.
 
+A rule may have a `description`, a name for people ("EU customers"), shown instead of "Rule 2".
+
+## Experiments
+
+An **experiment** tests the percentage rollout of a rule (or of the default rule), as in LaunchDarkly: it has a name, a
+hypothesis, the metrics that judge it (the primary one first) and iterations.
+
+- **Start** it from the rule, in the flag editor (Advanced mode, once the rollout is saved): *Start experiment*. The
+  rollout is then marked as one, so the SDK sends exposures for it.
+- **Iterations.** Every start is an iteration, with a snapshot of what it tests: the rule's name and condition, the
+  variations, the split, the control, the unit. Changing the weights, Bucket by, the seed or the rule's condition
+  restarts it (a new iteration); changing the control or the rule's name does not. Deleting the rule, or serving one
+  variation, stops it. A stopped experiment can run again from its rule, as a new iteration.
+- **Stop** it from the rule or from its page, picking a winner, which its rule can then serve instead of the rollout.
+- The **Experiments** tab lists them, running and stopped, with a search (name, feature, rule, hypothesis, metric);
+  an experiment's page shows its iterations and the results of each, by any metric.
+
 ## Feature metadata
 
 The server shows a feature in the UI, and checks its flags, against its description: the variation type, the
@@ -188,4 +205,8 @@ Features, flags, segments and metadata belong to a project in an environment, un
 | `PUT …/flags/{name}` | Saves a flag after checking it with `FlagChecker`. Invalid flags get a 400 with `{errors}` |
 | `DELETE …/flags/{name}`, `DELETE …/features/{name}` | Deletes a flag, or a feature together with its flag |
 | `GET …/segments`, `PUT/DELETE …/segments/{name}` | Segments. A segment that a flag uses cannot be deleted |
+| `GET …/experiments[?feature=…]`, `GET …/experiments/{id}` | Experiments, with their iterations |
+| `POST …/features/{name}/experiments` | Starts one on a rule: `{rule, name, hypothesis, metrics, control, continue}` |
+| `POST …/experiments/{id}/stop`, `PUT …/experiments/{id}` | Stops one (`{winner, serveWinner}`), or edits its name, hypothesis and metrics |
+| `GET …/experiments/{id}/results?iteration=&metric=` | The results of an iteration (by default the last) by a metric (by default the primary one) |
 | `GET /api/events` | Server-Sent Events for the UI: `event: change` with `{project, environment}`, `event: projects`, `event: environments` |

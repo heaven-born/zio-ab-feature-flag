@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureName, FlagConfig, MetricDescription, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef}
+import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, MetricDescription, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef}
 import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{IO, Task, ZIO, ZLayer}
 
@@ -16,7 +16,7 @@ object MetricView:
   given JsonCodec[MetricView] = DeriveJsonCodec.gen
 
 /** One variation of an experiment for one metric. `mean`: per unit (for a conversion, the share of units that
-  * converted). Against the control (the first variation): `lift`, relative, with its 95% interval, and the p-value of
+  * converted). Against the control (Rollout.control, by default its first variation): `lift`, relative, with its 95% interval, and the p-value of
   * the difference (a z-test). `expectedShare`: what the rollout gives it, to compare with `share`. */
 final case class VariationResult(
   variation: Int,
@@ -32,28 +32,18 @@ final case class VariationResult(
   pValue: Option[Double]
 )
 
-/** An experiment: the rollout of a rule (or of the default rule) marked as one. `rule`: the rule's stable id, or
-  * "fallthrough"; `ruleIndex` and `condition`: where that rule is now and its condition, None when it is the
-  * fallthrough or the rule was deleted. `mixed`: units that saw several variations (left out: the rollout changed under
-  * them, or their key is shared). `sameUnit`: whether the metric is measured on the experiment's units; if not,
-  * nothing can be joined. */
-final case class ExperimentResult(
-  rule: RuleRef,
-  ruleIndex: Option[Int],
-  condition: Option[String],
-  unitKind: String,
-  sameUnit: Boolean,
-  units: Long,
-  mixed: Long,
-  variations: List[VariationResult]
-)
+/** The results of an iteration of an experiment for the units of one kind (normally the one of its rollout).
+  * `mixed`: units that saw several variations (left out: the rollout changed under them, or their key is shared).
+  * `sameUnit`: whether the metric is measured on these units; if not, nothing can be joined. */
+final case class UnitResults(unitKind: String, sameUnit: Boolean, units: Long, mixed: Long, variations: List[VariationResult])
 
-final case class ExperimentResults(feature: FeatureName, metric: MetricDescription, since: Long, experiments: List[ExperimentResult])
+/** The results of an iteration of an experiment, judged by a metric. */
+final case class IterationResults(experiment: Experiment, iteration: Int, metric: MetricDescription, results: List[UnitResults])
 
-object ExperimentResults:
+object IterationResults:
   given JsonCodec[VariationResult] = DeriveJsonCodec.gen
-  given JsonCodec[ExperimentResult] = DeriveJsonCodec.gen
-  given JsonCodec[ExperimentResults] = DeriveJsonCodec.gen
+  given JsonCodec[UnitResults] = DeriveJsonCodec.gen
+  given JsonCodec[IterationResults] = DeriveJsonCodec.gen
 
 /** A row of the per-variation aggregation in ClickHouse. */
 private final case class VariationRow(rule: String, unitKind: String, variation: Int, mixed: Int, units: Long, converted: Long, sum: Double, sumSq: Double)
@@ -157,50 +147,59 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
            )
     yield ()
 
-  /** The results of the experiments of a feature for a metric, from `since` (epoch ms; by default, when the flag was
-    * last saved: its rollouts may have changed then). */
-  def results(project: ProjectName, environment: EnvironmentName, feature: FeatureName, metric: String, since: Option[Long]): IO[ApiError | Throwable, ExperimentResults] =
+  /** The results of an iteration of an experiment (by default its last), judged by a metric (by default its primary
+    * one): the units first exposed between the start and the stop of the iteration, by the rule of the experiment,
+    * and their metric events after their first exposure, until the stop. The split and the control are the ones the
+    * iteration recorded. */
+  def results(
+    project: ProjectName,
+    environment: EnvironmentName,
+    id: String,
+    iteration: Option[Int],
+    metric: Option[String]
+  ): IO[ApiError | Throwable, IterationResults] =
     for
-      view <- flags.feature(project, environment, feature)
+      experiment <- flags.experiment(project, environment, id)
+      run <- ZIO.fromOption(iteration.fold(Some(experiment.current))(n => experiment.iterations.find(_.number == n)))
+               .orElseFail(ApiError.NotFound(s"No iteration ${iteration.getOrElse("")} of ${experiment.name}"))
       all <- described(project, environment)
-      description <- ZIO.fromOption(all.map(_._1).find(_.metric == metric))
-                       .orElseFail(ApiError.NotFound(s"No metric '$metric' in $project / $environment"))
-      from = since.orElse(view.flag.map(f => Instant.parse(f.updatedAt).toEpochMilli)).getOrElse(0L)
+      name = metric.orElse(experiment.metrics.headOption).orElse(all.headOption.map(_._1.metric)).getOrElse("")
+      description <- ZIO.fromOption(all.map(_._1).find(_.metric == name))
+                       .orElseFail(ApiError.NotFound(s"No metric '$name' in $project ($environment)"))
       rows <- clickHouse.query[VariationRow](ResultsQuery, Map(
-                "project" -> project.value, "environment" -> environment.value, "feature" -> feature.value, "metric" -> metric, "since" -> from.toString
+                "project" -> project.value, "environment" -> environment.value, "feature" -> experiment.feature.value,
+                "metric" -> name, "rule" -> experiment.rule.value,
+                "since" -> run.startedAt.toString, "until" -> run.stoppedAt.getOrElse(4102444800000L).toString /* 2100: still running */
               ))
-    yield ExperimentResults(
-      feature,
-      description,
-      from,
-      // Rows of exposures labelled otherwise (before rules had ids) are left out.
-      rows.flatMap(r => RuleRef.parse(r.rule).toOption.map(_ -> r)).groupBy((rule, r) => (rule, r.unitKind)).toList.map { case ((rule, unitKind), labelled) =>
-        val group = labelled.map(_._2)
+    yield
+      val expected = run.snapshot.weights.map(w => w.variation -> w.weight.toDouble / Bucketing.TotalWeight).toMap
+      val byKind = rows.groupBy(_.unitKind).toList.sortBy(_._1).map { (unitKind, group) =>
         val clean = group.filter(_.mixed == 0).sortBy(_.variation)
-        val rules = view.flag.map(_.config.rules).getOrElse(Nil)
-        val index = rule match
-          case RuleRef.Rule(id)    => Some(rules.indexWhere(_.id.contains(id))).filter(_ >= 0)
-          case RuleRef.Fallthrough => None
-        val expected = view.flag.flatMap(f => rollout(f.config, rule)).map(_.weights.map(w => w.variation -> w.weight.toDouble / Bucketing.TotalWeight).toMap)
-        ExperimentResult(
-          rule,
-          index,
-          index.map(rules(_).rule),
+        UnitResults(
           unitKind,
           unitKind == description.unitKind,
           clean.map(_.units).sum,
           group.filter(_.mixed != 0).map(_.units).sum,
-          compare(clean, description.value == MetricValueType.Conversion, expected.getOrElse(Map.empty))
+          compare(clean, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
         )
-      }.sortBy(x => (x.ruleIndex.getOrElse(Int.MaxValue), x.rule == RuleRef.Fallthrough, x.rule.value, x.unitKind))
-    )
+      }
+      // Before any exposure: the unit of the rollout, with nothing in it yet
+      val results =
+        if byKind.nonEmpty then byKind
+        else
+          List(UnitResults(
+            run.snapshot.unitKind,
+            run.snapshot.unitKind == description.unitKind,
+            0,
+            0,
+            compare(Nil, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
+          ))
+      IterationResults(experiment, run.number, description, results)
 
-  private def rollout(config: FlagConfig, rule: RuleRef): Option[Rollout] = rule match
-    case RuleRef.Fallthrough => config.fallthrough.rollout
-    case RuleRef.Rule(id)    => config.rules.find(_.id.contains(id)).flatMap(_.rollout)
-
-  /** Each variation against the first (the control): means, relative lift with a 95% interval, two-sided z-test. */
-  private def compare(rows: List[VariationRow], conversion: Boolean, expected: Map[Int, Double]): List[VariationResult] =
+  /** Each variation against the control (the rollout's, else the first variation with units): means, relative lift
+    * with a 95% interval, two-sided z-test. A control no unit has seen yet is listed with 0 units, and nothing is
+    * compared with it. */
+  private def compare(rows: List[VariationRow], conversion: Boolean, expected: Map[Int, Double], control: Option[Int]): List[VariationResult] =
     val total = rows.map(_.units).sum.toDouble
     def stats(r: VariationRow): (Double, Double) =
       val n = r.units.toDouble
@@ -210,14 +209,20 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
       else
         val mean = r.sum / n
         (mean, math.max(0.0, r.sumSq / n - mean * mean))
-    rows.headOption.toList.flatMap { control =>
-      val (mc, vc) = stats(control)
-      rows.map { r =>
+    control.orElse(rows.headOption.map(_.variation)).toList.flatMap { c =>
+      val controlRow = rows.find(_.variation == c)
+      val unseen = Option.when(controlRow.isEmpty)(
+        VariationResult(c, 0, 0, expected.get(c), 0, 0, control = true, None, None, None, None)
+      )
+      val results = rows.map { r =>
         val (m, v) = stats(r)
-        val isControl = r eq control
-        val se = math.sqrt(vc / control.units + v / r.units)
-        val diff = m - mc
-        val comparable = !isControl && mc != 0 && se > 0
+        val isControl = r.variation == c
+        val against = controlRow.filterNot(_ => isControl).map { cr =>
+          val (mc, vc) = stats(cr)
+          (mc, m - mc, math.sqrt(vc / cr.units + v / r.units))
+        }
+        def lift(f: (Double, Double, Double) => Double) =
+          against.collect { case (mc, diff, se) if mc != 0 && se > 0 => f(mc, diff, se) }
         VariationResult(
           r.variation,
           r.units,
@@ -226,12 +231,13 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
           r.converted,
           m,
           isControl,
-          Option.when(!isControl && mc != 0)(diff / mc),
-          Option.when(comparable)((diff - 1.96 * se) / mc),
-          Option.when(comparable)((diff + 1.96 * se) / mc),
-          Option.when(!isControl && se > 0)(2 * (1 - normalCdf(math.abs(diff / se))))
+          against.collect { case (mc, diff, _) if mc != 0 => diff / mc },
+          lift((mc, diff, se) => (diff - 1.96 * se) / mc),
+          lift((mc, diff, se) => (diff + 1.96 * se) / mc),
+          against.collect { case (_, diff, se) if se > 0 => 2 * (1 - normalCdf(math.abs(diff / se))) }
         )
       }
+      (unseen.toList ++ results).sortBy(_.variation)
     }
 
   /** Φ, by the error function (Abramowitz and Stegun 7.1.26, error below 1.5e-7). */
@@ -248,13 +254,14 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
       |  SELECT rule, unit_kind, unit_key, argMin(variation, ts) AS first_variation, min(ts) AS first_ts, uniqExact(variation) AS seen
       |  FROM exposures
       |  WHERE project = {project:String} AND environment = {environment:String} AND feature = {feature:String}
-      |    AND ts >= fromUnixTimestamp64Milli({since:Int64})
+      |    AND ts >= fromUnixTimestamp64Milli({since:Int64}) AND ts < fromUnixTimestamp64Milli({until:Int64})
+      |    AND rule = {rule:String}
       |  GROUP BY rule, unit_kind, unit_key
       |),
       |events AS (
       |  SELECT unit_kind, unit_key, ts, value FROM metric_events
       |  WHERE project = {project:String} AND environment = {environment:String} AND metric = {metric:String}
-      |    AND ts >= fromUnixTimestamp64Milli({since:Int64})
+      |    AND ts >= fromUnixTimestamp64Milli({since:Int64}) AND ts < fromUnixTimestamp64Milli({until:Int64})
       |),
       |per_unit AS (
       |  SELECT f.rule AS rule, f.unit_kind AS unit_kind, f.unit_key AS unit_key, f.first_variation AS first_variation, f.seen AS seen,

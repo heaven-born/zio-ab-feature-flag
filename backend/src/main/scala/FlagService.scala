@@ -1,10 +1,13 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureName, ProjectName, Evaluation, ExpressionParser, FeatureDescription, FlagChecker, FlagConfig, FlagEvaluator, FlagSnapshot, Publication, PublishMode, PublishResult, RawExpr, Segment, TypeChecker}
+import org.bvakulenko.abff.rules.{EnvironmentName, FeatureName, ProjectName, RuleId, RuleRef, Serve, Evaluation, ExpressionParser, FeatureDescription, FlagChecker, FlagConfig, FlagEvaluator, FlagSnapshot, Publication, PublishMode, PublishResult, RawExpr, Segment, TypeChecker}
 import zio.json.ast.Json
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.stream.ZStream
-import zio.{Hub, IO, Task, ZIO, ZLayer}
+import zio.{Clock, Hub, IO, Task, ZIO, ZLayer}
+
+import java.time.Instant
+import java.util.concurrent.TimeUnit
 
 /** A feature of a project in an environment, for the UI: its description, its flag if any, and what is wrong with
   * the flag against the current description (a flag stays as saved when a new version of the code changes its feature). */
@@ -32,6 +35,8 @@ enum Change:
   case Flags(project: ProjectName, environment: EnvironmentName)
   /** Segments of the project in the environment changed: its flags may evaluate differently. */
   case Segments(project: ProjectName, environment: EnvironmentName)
+  /** Experiments started, stopped or edited (for the UI). */
+  case Experiments(project: ProjectName, environment: EnvironmentName)
 
 enum ApiError:
   case NotFound(message: String)
@@ -43,7 +48,7 @@ enum ApiError:
   * flag per environment; every service using the project's features gets its flags.
   * Projects and environments are created on purpose (in the UI), not by publications or SDKs: a misspelt name is
   * refused instead of creating one. */
-final class FlagService(repository: FlagRepository, changes: Hub[Change]):
+final class FlagService(repository: FlagRepository, experimentStore: ExperimentRepository, changes: Hub[Change]):
 
   def environments: Task[List[EnvironmentName]] = repository.environments
 
@@ -168,19 +173,126 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
       _ <- changes.publish(Change.Segments(project, environment))
     yield ()
 
-  /** Checks the flag against its feature, then stores it and streams it to the SDKs of the project in the environment. */
-  def save(project: ProjectName, environment: EnvironmentName, name: FeatureName, edited: FlagConfig): IO[ApiError | Throwable, FeatureView] =
-    val config = FlagConfig.withRuleIds(edited)
+  /** Checks the flag against its feature, then stores it and streams it to the SDKs of the project in the environment.
+    * Its experiments follow, in the same transaction (Experiments.changes): `starts` names experiments started on its
+    * rules, `stop` the one stopped. */
+  def save(
+    project: ProjectName,
+    environment: EnvironmentName,
+    name: FeatureName,
+    edited: FlagConfig,
+    starts: Map[RuleRef, ExperimentStart] = Map.empty,
+    stop: Option[(String, ExperimentStop)] = None
+  ): IO[ApiError | Throwable, FeatureView] =
     for
       current <- feature(project, environment, name)
+      now <- Clock.currentTime(TimeUnit.MILLISECONDS)
+      stored = current.flag.map(f => f.config -> Instant.parse(f.updatedAt).toEpochMilli)
+      config = FlagConfig.withExperimentStarts(FlagConfig.withRuleIds(edited), stored.map(_._1), now, stored.fold(now)(_._2))
       _ <- ZIO.when(config.feature != name)(ZIO.fail(ApiError.Invalid(List(s"The flag is for '${config.feature}', not '$name'"))))
       segments <- repository.segments(project, environment)
       _ <- ZIO.fromEither(FlagChecker.check(config, current.description, segments)).mapError(ApiError.Invalid(_))
-      _ <- repository.save(project, environment, config)
-      _ <- ZIO.logInfo(s"Flag $project/$environment/$name saved")
+      changed <- repository.save(project, environment, config) { c =>
+                   val experiments = experimentStore.all(c, project, environment, Some(name))
+                   val all = Experiments.changes(current.description, stored.map(_._1), config, experiments, starts, stop, now, () => RuleId.random().value)
+                   experimentStore.write(c, project, environment, all)
+                   all
+                 }
+      _ <- ZIO.logInfo(s"Flag $project/$environment/$name saved${if changed.isEmpty then "" else s", experiments: ${changed.map(_.productPrefix).mkString(", ")}"}")
       _ <- changes.publish(Change.Flags(project, environment))
+      _ <- ZIO.when(changed.nonEmpty)(changes.publish(Change.Experiments(project, environment)))
       saved <- feature(project, environment, name)
     yield saved
+
+  def experiments(project: ProjectName, environment: EnvironmentName, feature: Option[FeatureName]): IO[ApiError | Throwable, List[Experiment]] =
+    existing(project, environment) *> experimentStore.list(project, environment, feature)
+
+  def experiment(project: ProjectName, environment: EnvironmentName, id: String): IO[ApiError | Throwable, Experiment] =
+    existing(project, environment) *>
+      experimentStore.get(project, environment, id).someOrFail(ApiError.NotFound(s"No experiment '$id' in $project ($environment)"))
+
+  /** Starts an experiment on the saved rollout of a rule (or of the default rule): marks the rollout as one and saves
+    * the flag, which records the experiment and its first iteration (or the next one, for `continue`). */
+  def startExperiment(project: ProjectName, environment: EnvironmentName, name: FeatureName, start: ExperimentStart): IO[ApiError | Throwable, Experiment] =
+    def invalid(message: String) = ZIO.fail(ApiError.Invalid(List(message)))
+    for
+      view <- feature(project, environment, name)
+      config <- ZIO.fromOption(view.flag.map(_.config)).orElseFail(ApiError.Invalid(List("The feature has no flag yet: save one first")))
+      rollout <- ZIO.fromOption(Experiments.served(config, start.rule).map(_._2))
+                   .orElseFail(ApiError.Invalid(List("This rule serves no percentage rollout: save one first, then start the experiment")))
+      _ <- ZIO.when(rollout.experiment)(invalid("An experiment is already running on this rule"))
+      _ <- ZIO.when(start.metrics.isEmpty)(invalid("Pick the metric that judges the experiment"))
+      seed <- ZIO.when(start.reshuffle)(zio.Random.nextIntBounded(Int.MaxValue).map(_.toLong + 1))
+      marked = rollout.copy(
+                 experiment = true,
+                 control = start.control.orElse(rollout.control),
+                 seed = seed.orElse(rollout.seed)
+               )
+      next = start.rule match
+               case RuleRef.Fallthrough => config.copy(fallthrough = Serve.rollout(marked))
+               case RuleRef.Rule(id)    => config.copy(rules = config.rules.map(r => if r.id.contains(id) then r.copy(rollout = Some(marked)) else r))
+      _ <- save(project, environment, name, next, starts = Map(start.rule -> start))
+      all <- experimentStore.list(project, environment, Some(name))
+      started <- ZIO.fromOption(all.find(e => e.running && e.rule == start.rule)).orElseFail(RuntimeException("The experiment did not start"))
+    yield started
+
+  /** Stops a running experiment: its rollout is no longer one, or its rule serves the winner (`serveWinner`). */
+  def stopExperiment(project: ProjectName, environment: EnvironmentName, id: String, stop: ExperimentStop): IO[ApiError | Throwable, Experiment] =
+    for
+      e <- experiment(project, environment, id)
+      _ <- ZIO.unless(e.running)(ZIO.fail(ApiError.Invalid(List("The experiment is not running"))))
+      _ <- ZIO.when(stop.serveWinner && stop.winner.isEmpty)(ZIO.fail(ApiError.Invalid(List("Pick the winner to serve"))))
+      view <- feature(project, environment, e.feature)
+      config <- ZIO.fromOption(view.flag.map(_.config)).orElseFail(ApiError.Invalid(List("The flag is gone")))
+      rollout <- ZIO.fromOption(Experiments.served(config, e.rule).map(_._2)).orElseFail(ApiError.Invalid(List("The rule is gone")))
+      served = (stop.winner.filter(_ => stop.serveWinner)) match
+                 case Some(w) => Serve.variation(w)
+                 case None    => Serve.rollout(rollout.copy(experiment = false))
+      next = e.rule match
+               case RuleRef.Fallthrough => config.copy(fallthrough = served)
+               case RuleRef.Rule(rid)   => config.copy(rules = config.rules.map(r => if r.id.contains(rid) then r.copy(variation = served.variation, rollout = served.rollout) else r))
+      _ <- save(project, environment, e.feature, next, stop = Some(id -> stop))
+      stopped <- experiment(project, environment, id)
+    yield stopped
+
+  def editExperiment(project: ProjectName, environment: EnvironmentName, id: String, edit: ExperimentEdit): IO[ApiError | Throwable, Experiment] =
+    for
+      _ <- ZIO.when(edit.name.trim.isEmpty)(ZIO.fail(ApiError.Invalid(List("The experiment needs a name"))))
+      _ <- experiment(project, environment, id)
+      _ <- experimentStore.edit(project, environment, id, edit.copy(name = edit.name.trim, hypothesis = edit.hypothesis.trim))
+      _ <- changes.publish(Change.Experiments(project, environment))
+      edited <- experiment(project, environment, id)
+    yield edited
+
+  /** Rollouts marked as experiments without a running experiment (marked before experiments were recorded, or by
+    * a client of the API) get one, with a default name; running experiments whose rollout is gone stop. */
+  def reconcileExperiments: Task[Unit] =
+    for
+      projects <- repository.projects
+      environments <- repository.environments
+      _ <- ZIO.foreachDiscard(for p <- projects; e <- environments yield (p, e)) { (project, environment) =>
+             for
+               features <- repository.features(project, environment)
+               flags <- repository.flags(project, environment)
+               now <- Clock.currentTime(TimeUnit.MILLISECONDS)
+               changed <- repository.transaction { c =>
+                            flags.flatMap { flag =>
+                              features.find(_.description.feature == flag.config.feature).toList.flatMap { feature =>
+                                val experiments = experimentStore.all(c, project, environment, Some(flag.config.feature))
+                                val all = Experiments.changes(feature.description, Some(flag.config), flag.config, experiments, Map.empty, None, now, () => RuleId.random().value)
+                                  .filter {
+                                    case _: ExperimentChange.Create | _: ExperimentChange.Stop => true
+                                    case _                                                    => false
+                                  }
+                                experimentStore.write(c, project, environment, all)
+                                all
+                              }
+                            }
+                          }
+               _ <- ZIO.when(changed.nonEmpty)(ZIO.logInfo(s"Experiments of $project in $environment reconciled: ${changed.size} changes"))
+             yield ()
+           }
+    yield ()
 
   def deleteFlag(project: ProjectName, environment: EnvironmentName, name: FeatureName): IO[ApiError | Throwable, Unit] =
     repository.deleteFlag(project, environment, name).flatMap {
@@ -239,10 +351,11 @@ final class FlagService(repository: FlagRepository, changes: Hub[Change]):
     )
 
 object FlagService:
-  val layer: ZLayer[FlagRepository, Nothing, FlagService] =
+  val layer: ZLayer[FlagRepository & ExperimentRepository, Nothing, FlagService] =
     ZLayer {
       for
         repository <- ZIO.service[FlagRepository]
+        experiments <- ZIO.service[ExperimentRepository]
         hub <- Hub.unbounded[Change]
-      yield FlagService(repository, hub)
+      yield FlagService(repository, experiments, hub)
     }

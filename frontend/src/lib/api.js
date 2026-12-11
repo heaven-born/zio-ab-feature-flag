@@ -47,23 +47,47 @@ export const api = {
   deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`),
   /** The metrics SDKs published, with their events of the last 7 days. */
   metrics: (project, env) => request('GET', `${scope(project, env)}/metrics`),
-  /** The experiments of a feature, judged by a metric, from `since` (epoch ms; by default, when the flag was saved). */
-  results: (project, env, feature, metric, since) =>
-    request('GET', `${scope(project, env)}/features/${e(feature)}/results?metric=${e(metric)}${since == null ? '' : `&since=${since}`}`)
+  /** Experiments: all of them, or a feature's. */
+  experiments: (project, env, feature) =>
+    request('GET', `${scope(project, env)}/experiments${feature ? `?feature=${e(feature)}` : ''}`),
+  experiment: (project, env, id) => request('GET', `${scope(project, env)}/experiments/${e(id)}`),
+  /** Starts one on the saved rollout of a rule (its id, or 'fallthrough'): { rule, name, hypothesis, metrics, control, continue }. */
+  startExperiment: (project, env, feature, start) =>
+    request('POST', `${scope(project, env)}/features/${e(feature)}/experiments`, start),
+  /** { winner, serveWinner } */
+  stopExperiment: (project, env, id, stop) => request('POST', `${scope(project, env)}/experiments/${e(id)}/stop`, stop),
+  /** { name, hypothesis, metrics } */
+  editExperiment: (project, env, id, edit) => request('PUT', `${scope(project, env)}/experiments/${e(id)}`, edit),
+  /** The results of an iteration (by default the last) by a metric (by default the primary one). */
+  experimentResults: (project, env, id, iteration, metric) => {
+    const query = new URLSearchParams()
+    if (iteration != null) query.set('iteration', iteration)
+    if (metric) query.set('metric', metric)
+    return request('GET', `${scope(project, env)}/experiments/${e(id)}/results?${query}`)
+  }
 }
 
 /** Routes: #/{project}/{env} lists the features of a project in an environment, #/{project}/{env}/feature/{name}
-  * edits one, #/{project}/{env}/segments lists the segments, #/{project}/{env}/metrics the metrics. */
+  * edits one, #/{project}/{env}/segments lists the segments, #/{project}/{env}/metrics the metrics,
+  * #/{project}/{env}/experiments the experiments (?q=, ?feature=, ?rule= filter them), .../experiments/{id} shows one. */
 export const listHash = (project, env) => `#/${e(project)}/${e(env)}`
 export const segmentsHash = (project, env) => `#/${e(project)}/${e(env)}/segments`
 export const metricsHash = (project, env) => `#/${e(project)}/${e(env)}/metrics`
 export const featureHash = (project, env, feature) => `#/${e(project)}/${e(env)}/feature/${e(feature)}`
+export const experimentsHash = (project, env, filter = {}) => {
+  const query = new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString()
+  return `#/${e(project)}/${e(env)}/experiments${query ? `?${query}` : ''}`
+}
+export const experimentHash = (project, env, id) => `#/${e(project)}/${e(env)}/experiments/${e(id)}`
 
 export function parseHash(hash) {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter((p) => p !== '').map(decodeURIComponent)
+  const [path, search = ''] = hash.replace(/^#\/?/, '').split('?')
+  const parts = path.split('/').filter((p) => p !== '').map(decodeURIComponent)
+  const query = Object.fromEntries(new URLSearchParams(search))
   const [project = null, env = null] = parts
   if (parts.length === 4 && parts[2] === 'feature') return { project, env, name: parts[3] }
-  if (parts.length === 3 && ['segments', 'metrics'].includes(parts[2])) return { project, env, page: parts[2] }
+  if (parts.length === 4 && parts[2] === 'experiments') return { project, env, page: 'experiment', id: parts[3] }
+  if (parts.length === 3 && ['segments', 'metrics', 'experiments'].includes(parts[2])) return { project, env, page: parts[2], query }
   return { project, env }
 }
 
