@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, ProjectName, Rollout, RuleRef, WeightedVariation}
+import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, WeightedVariation}
 import zio.json.ast.Json
 import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{Task, ZLayer}
@@ -22,11 +22,23 @@ final case class ExperimentSnapshot(
   control: Int,
   bucketBy: Option[String],
   seed: Option[Long],
-  unitKind: String
+  unitKind: String,
+  above: Option[Above] = None
 )
 
 object ExperimentSnapshot:
   given JsonCodec[ExperimentSnapshot] = DeriveJsonCodec.gen
+
+/** What came before the rule when the iteration started: the targets and the rules above it, which take their
+  * contexts first. Kept as it was at the start (edits that follow the snapshot leave it), so the UI tells when they
+  * changed: the audience of the experiment changed too. None for iterations recorded before it was. */
+final case class Above(rules: List[RuleAbove], targets: List[Target])
+
+final case class RuleAbove(id: Option[RuleId], condition: String)
+
+object Above:
+  given JsonCodec[RuleAbove] = DeriveJsonCodec.gen
+  given JsonCodec[Above] = DeriveJsonCodec.gen
 
 /** One run of an experiment: from its start to its stop (none while it runs). `stopReason`: why it stopped (stopped
   * in the UI, restarted because its rollout changed, its rule deleted...). Times in epoch ms. */
@@ -81,7 +93,8 @@ final case class ExperimentStop(winner: Option[Int] = None, serveWinner: Boolean
 object ExperimentStop:
   given JsonCodec[ExperimentStop] = DeriveJsonCodec.gen
 
-final case class ExperimentEdit(name: String, hypothesis: String = "", metrics: List[String] = Nil)
+/** `control`: of a running experiment, the variation the others are compared with (its rollout's control). */
+final case class ExperimentEdit(name: String, hypothesis: String = "", metrics: List[String] = Nil, control: Option[Int] = None)
 
 object ExperimentEdit:
   given JsonCodec[ExperimentEdit] = DeriveJsonCodec.gen
@@ -131,9 +144,75 @@ object Experiments:
         rollout.controlVariation,
         rollout.bucketBy,
         rollout.seed,
-        unitKind(feature, rollout)
+        unitKind(feature, rollout),
+        Some(Above(
+          config.rules.take(r.fold(config.rules.size)(_._2)).map(x => RuleAbove(x.id, x.rule)),
+          config.targets
+        ))
       )
     }
+
+  /** A running experiment owns its rule: a save may not restart or stop it (only its own stop may). What the save
+    * would do to the running experiments, as errors for people; none when it leaves them be. */
+  def locked(changes: List[ExperimentChange], experiments: List[Experiment], stop: Option[String], restarted: Set[String] = Set.empty): List[String] =
+    def named(id: String) = experiments.find(_.id == id).fold(id)(e => s"Experiment \"${e.name}\" runs on ${label(e.current.snapshot)}")
+    changes.collect {
+      case ExperimentChange.Restart(id, _, _, reason, _) if !restarted.contains(id) =>
+        s"${named(id)}: stop it to change who gets what (this would restart it, ${reason.stripPrefix("restarted: ")})"
+      case ExperimentChange.Stop(id, _, _, reason, _) if !stop.contains(id) =>
+        s"${named(id)}: stop it first (this would end it: $reason)"
+    }
+
+  /** The running experiments whose audience an edit of the flag changes: rules added, changed, moved or deleted
+    * above their rule take other contexts out of it, or no longer do (Reach.audience; what cannot be proven counts).
+    * With what changed it, for people. `segmentsAfter`: the segments after an edit of one (the flag the same): its
+    * rules above then take others, and so does the experiment's own rule when it uses it. */
+  def audienceChanges(
+    feature: FeatureDescription,
+    segments: List[Segment],
+    previous: FlagConfig,
+    next: FlagConfig,
+    experiments: List[Experiment],
+    segmentsAfter: Option[List[Segment]] = None
+  ): List[(Experiment, List[String])] =
+    val later = segmentsAfter.getOrElse(segments)
+    def checkBefore(rule: String) = TypeChecker.check(rule, feature.fields, segments).toOption
+    def check(rule: String) = TypeChecker.check(rule, feature.fields, later).toOption
+    def changedSegments(rule: String) =
+      ExpressionParser.parse(rule).toOption.toList.flatMap(RawExpr.segments).filter(n => segments.find(_.name == n) != later.find(_.name == n))
+    def above(config: FlagConfig, ref: RuleRef) = served(config, ref).map((r, _) => config.rules.take(r.fold(config.rules.size)(_._2)))
+    def name(r: FlagRule, i: Int) = r.description.map(_.trim).filter(_.nonEmpty).getOrElse(s"Rule ${i + 1}")
+    experiments.filter(_.running).flatMap { e =>
+      for
+        before <- above(previous, e.rule)
+        after  <- above(next, e.rule)
+        target  = served(next, e.rule).flatMap(_._1).map(_._1.rule)
+        change  = Reach.audience(before.map(r => checkBefore(r.rule)), after.map(r => check(r.rule)), target.flatMap(check))
+        own     = target.toList.flatMap(changedSegments)
+        if !change.none || target.exists(check(_).isEmpty) || own.nonEmpty
+      yield e -> (
+        change.takers.map(i => s"${name(after(i), i)} takes users out of it") ++
+          change.givers.map(i => s"${name(before(i), i)}, as it was, no longer takes users before it") ++
+          own.map(n => s"its own rule uses segment \"$n\", which changes")
+      )
+    }
+
+  /** The rules above the rule of `experiment` in `next` (indexes) that take contexts the rules above it did not. */
+  def audienceTakers(feature: FeatureDescription, segments: List[Segment], previous: FlagConfig, next: FlagConfig, experiment: Experiment): List[Int] =
+    def check(rule: String) = TypeChecker.check(rule, feature.fields, segments).toOption
+    def above(config: FlagConfig) = served(config, experiment.rule).map((r, _) => config.rules.take(r.fold(config.rules.size)(_._2)))
+    (for
+      before <- above(previous)
+      after  <- above(next)
+      target  = served(next, experiment.rule).flatMap(_._1).map(_._1.rule)
+    yield Reach.audience(before.map(r => check(r.rule)), after.map(r => check(r.rule)), target.flatMap(check)).takers).getOrElse(Nil)
+
+  /** The flag with the rollout of `rule` starting again at `now`: a new iteration of its experiment. */
+  def restartAt(config: FlagConfig, rule: RuleRef, now: Long): FlagConfig =
+    def again(r: Rollout) = r.copy(startedAt = Some(now))
+    rule match
+      case RuleRef.Fallthrough => config.copy(fallthrough = config.fallthrough.copy(rollout = config.fallthrough.rollout.map(again)))
+      case RuleRef.Rule(id)    => config.copy(rules = config.rules.map(r => if r.id.contains(id) then r.copy(rollout = r.rollout.map(again)) else r))
 
   /** How people see the rule: its name, else "Rule 2" or "Default rule". */
   def label(snapshot: ExperimentSnapshot): String =
@@ -151,7 +230,8 @@ object Experiments:
     starts: Map[RuleRef, ExperimentStart],
     stop: Option[(String, ExperimentStop)],
     now: Long,
-    newId: () => String
+    newId: () => String,
+    restarts: Map[RuleRef, String] = Map.empty
   ): List[ExperimentChange] =
     val running = experiments.filter(_.running)
     val ongoing = running.flatMap { e =>
@@ -178,10 +258,12 @@ object Experiments:
               before.exists(_._2.seed != rollout.seed) -> "seed",
               before.exists(_._1.map(_._1.rule) != served(next, e.rule).flatMap(_._1).map(_._1.rule)) -> "condition"
             ).collect { case (true, what) => what }
-            val reason = if why.isEmpty then "restarted" else s"restarted: ${why.mkString(", ")} changed"
+            val what = why.map(w => s"$w changed") ++ restarts.get(e.rule)
+            val reason = if what.isEmpty then "restarted" else s"restarted: ${what.mkString(", ")}"
             List(ExperimentChange.Restart(e.id, current.number, started, reason, ExperimentIteration(current.number + 1, started, None, None, snap)))
-          else if snap != current.snapshot then List(ExperimentChange.Update(e.id, current.number, snap))
-          else Nil
+          else
+            val followed = snap.copy(above = current.snapshot.above) // what was above at the start stays
+            if followed != current.snapshot then List(ExperimentChange.Update(e.id, current.number, followed)) else Nil
     }
     val covered = running.map(_.rule).toSet
     val starting = marked(next).filterNot(covered).flatMap { rule =>

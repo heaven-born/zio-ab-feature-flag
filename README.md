@@ -112,6 +112,10 @@ the rule id (or `fallthrough`), and the results show where that rule is now, or 
 
 A rule may have a `description`, a name for people ("EU customers"), shown instead of "Rule 2".
 
+The editor warns about rules evaluation never gets to (`POST …/features/{name}/reach`): a rule whose conditions
+contradict each other, and a rule whose every context the rules above take first (`age >= 21` below `age >= 18`).
+It only says so when it can prove it; what it cannot decide (two regular expressions…) passes.
+
 ## Experiments
 
 An **experiment** tests the percentage rollout of a rule (or of the default rule), as in LaunchDarkly: it has a name, a
@@ -119,10 +123,24 @@ hypothesis, the metrics that judge it (the primary one first) and iterations.
 
 - **Start** it from the rule, in the flag editor (Advanced mode, once the rollout is saved): *Start experiment*. The
   rollout is then marked as one, so the SDK sends exposures for it.
+- **A running experiment owns its rule.** Its condition, what it serves, its weights and Bucket by are locked in the
+  editor, and the server refuses a save that would change them or delete the rule; only the rule's name and the
+  control can change. To change the rule: stop the experiment, edit and save the rule, start it again.
 - **Iterations.** Every start is an iteration, with a snapshot of what it tests: the rule's name and condition, the
-  variations, the split, the control, the unit. Changing the weights, Bucket by, the seed or the rule's condition
-  restarts it (a new iteration); changing the control or the rule's name does not. Deleting the rule, or serving one
-  variation, stops it. A stopped experiment can run again from its rule, as a new iteration.
+  variations, the split, the control, the unit, the seed. A stopped experiment runs again (*Run again*: on the rule, for
+  its last run, or on the experiment's page), as a new iteration, with *Reshuffle units* (a new seed) on by default. The start dialog shows what the iteration will test
+  and what changed since the last one; the rule shows what changed since its last run; an experiment's page shows
+  what each iteration changed.
+- **Rules above.** Contexts the targets and the rules above an experiment's rule match never reach it. Saving an
+  edit above it that changes who reaches it (a rule added, changed, moved or deleted there) asks first, and starts its
+  next iteration, so an iteration's results cover one audience. An edit proven to keep the audience (a rule above that
+  meets none of its contexts, or takes only contexts the rules above already took; rules above reordered) saves as
+  usual. The editor marks the rules that would start a new iteration (`POST …/features/{name}/audience`); a save
+  without `?newIteration=true` that would is refused with 409. Saving a segment asks the same, when a rule above a running experiment (or its own rule)
+  uses it and the edit changes who reaches it (`PUT …/segments/{name}?newIteration=true`). The default rule's audience reads "everyone except:
+  …"; starting an experiment on it warns that every rule added above changes it.
+- **Results** count each unit with the variation it saw first (intention-to-treat), whatever it saw after: units
+  leaving the experiment, or seeing another variation, dilute the comparison but never skew it.
 - **Stop** it from the rule or from its page, picking a winner, which its rule can then serve instead of the rollout.
 - The **Experiments** tab lists them, running and stopped, with a search (name, feature, rule, hypothesis, metric);
   an experiment's page shows its iterations and the results of each, by any metric.

@@ -284,3 +284,20 @@ details.bucketing[open] summary { flex-basis: 100%; }
 .rollout-footer { margin: 12px -12px -10px; padding: 10px 12px; border-top: 1px dashed var(--line); background: #f8f9fc;
   border-radius: 0 0 var(--radius) var(--radius); }
 .rollout-footer .experiment-controls { margin-top: 0; justify-content: center; }
+
+/* What a running experiment owns: shown, not editable */
+fieldset.lockable { border: none; padding: 0; margin: 0; min-width: 0; }
+fieldset.lockable.inline { display: contents; }
+fieldset.lockable:disabled { opacity: .65; }
+fieldset.lockable:disabled * { cursor: not-allowed; }
+fieldset.lockable.inline:disabled > * { opacity: .65; }
+
+.changed { color: #a15c00; font-weight: 500; }
+.will-run { background: #f6f7fb; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin: 12px 0; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+
+
+/* A long rule in a table: one line, clipped */
+.rule-cell { max-width: 260px; }
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.above-hint { color: #7a3e00; background: var(--warn-soft); border-radius: var(--radius); padding: 6px 10px; margin: 8px 0 0; }

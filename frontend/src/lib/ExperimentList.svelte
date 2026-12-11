@@ -1,7 +1,7 @@
 <script>
   import { untrack } from 'svelte'
   import { api, experimentHash, experimentsHash, featureHash } from './api.js'
-  import { ruleLabel, shortDate } from './experiments.js'
+  import { defaultAudience, ruleLabel, shortDate, titleIfClipped } from './experiments.js'
 
   /** The experiments of a project in an environment, running and stopped, with a search: by name, feature, rule,
     * hypothesis or metric. `query`: from the address (q, status, feature, rule), so a rule can link to its own. */
@@ -80,7 +80,7 @@
 {:else if experiments}
   <table class="features">
     <thead>
-      <tr><th>Experiment</th><th>Status</th><th>Feature</th><th>Rule</th><th>Primary metric</th><th>Started</th><th>Iterations</th></tr>
+      <tr><th>Experiment</th><th>Status</th><th>Feature</th><th title="Who the experiment splits: the condition of its rule">Audience</th><th>Primary metric</th><th>Started</th><th>Iterations</th></tr>
     </thead>
     <tbody>
       {#each shown as x (x.id)}
@@ -92,7 +92,11 @@
           </td>
           <td><span class="badge {x.status}">{x.status}</span></td>
           <td><a href={featureHash(project, env, x.feature)} onclick={(e) => e.stopPropagation()}>{x.feature}</a></td>
-          <td>{ruleLabel(s)}{#if s.condition}<div class="muted small mono">{s.condition}</div>{/if}</td>
+          <td class="rule-cell">
+            {#if s.condition}<div class="clip small mono" use:titleIfClipped>{s.condition}</div>
+            {:else if defaultAudience(s)}<div class="clip small muted" use:titleIfClipped>{defaultAudience(s)}</div>
+            {:else}<i class="muted" title="The default rule: the contexts no rule matches">everyone else</i>{/if}
+          </td>
           <td>{x.metrics[0] ?? '—'}</td>
           <td class="muted small">{shortDate(current(x).startedAt)}{#if current(x).stoppedAt} – {shortDate(current(x).stoppedAt)}{/if}</td>
           <td>{x.iterations.length}</td>

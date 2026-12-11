@@ -1,8 +1,9 @@
 /** The backend's API (proxied by Vite under /api). Failures throw an ApiError with the server's messages. */
 export class ApiError extends Error {
-  constructor(errors) {
+  constructor(errors, status = null) {
     super(errors.join('\n'))
     this.errors = errors
+    this.status = status
   }
 }
 
@@ -18,7 +19,7 @@ async function request(method, path, body) {
     throw new ApiError(['The server is not reachable'])
   }
   const json = await response.json().catch(() => null)
-  if (!response.ok) throw new ApiError(json?.errors ?? [`HTTP ${response.status}`])
+  if (!response.ok) throw new ApiError(json?.errors ?? [`HTTP ${response.status}`], response.status)
   return json
 }
 
@@ -36,14 +37,23 @@ export const api = {
   feature: (project, env, feature) => request('GET', `${scope(project, env)}/features/${e(feature)}`),
   checkRule: (project, env, feature, rule) =>
     request('POST', `${scope(project, env)}/features/${e(feature)}/check-rule`, { rule }),
-  saveFlag: (project, env, feature, config) => request('PUT', `${scope(project, env)}/flags/${e(feature)}`, config),
+  /** Saving a flag that changes who reaches a running experiment fails with 409, unless `newIteration`: it then starts
+    * the experiment's next iteration. */
+  saveFlag: (project, env, feature, config, newIteration = false) =>
+    request('PUT', `${scope(project, env)}/flags/${e(feature)}${newIteration ? '?newIteration=true' : ''}`, config),
+  /** The running experiments whose audience saving the flag (as edited) changes: [{ experiment, name, rule, takers, reasons }]. */
+  audience: (project, env, feature, flag) => request('POST', `${scope(project, env)}/features/${e(feature)}/audience`, flag),
   deleteFlag: (project, env, feature) => request('DELETE', `${scope(project, env)}/flags/${e(feature)}`),
   deleteFeature: (project, env, feature) => request('DELETE', `${scope(project, env)}/features/${e(feature)}`),
   /** What a flag (as edited) serves for a context: values by kind.name. */
+  /** The rules of a flag (as edited) evaluation never gets to: [{ index, reach: 'never' | 'shadowed', by }]. */
+  reach: (project, env, feature, flag) => request('POST', `${scope(project, env)}/features/${e(feature)}/reach`, flag),
   evaluate: (project, env, feature, flag, context) =>
     request('POST', `${scope(project, env)}/features/${e(feature)}/evaluate`, { flag, context }),
   segments: (project, env) => request('GET', `${scope(project, env)}/segments`),
-  saveSegment: (project, env, segment) => request('PUT', `${scope(project, env)}/segments/${e(segment.name)}`, segment),
+  /** Saving a segment that changes who reaches running experiments fails with 409, unless `newIteration`. */
+  saveSegment: (project, env, segment, newIteration = false) =>
+    request('PUT', `${scope(project, env)}/segments/${e(segment.name)}${newIteration ? '?newIteration=true' : ''}`, segment),
   deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`),
   /** The metrics SDKs published, with their events of the last 7 days. */
   metrics: (project, env) => request('GET', `${scope(project, env)}/metrics`),

@@ -31,14 +31,14 @@
 {#each results.results as group (group.unitKind)}
   <p class="muted small">
     {group.units.toLocaleString()} {group.unitKind} units
-    {#if group.mixed > 0}<span title="Units that saw several variations: left out"> · {group.mixed} mixed, left out</span>{/if}
+    {#if group.mixed > 0}<span title="Units that saw several variations of the rule (a key shared by several people...): each counts with the one it saw first"> · {group.mixed} saw several variations</span>{/if}
   </p>
   {#if !group.sameUnit}
     <div class="alert">
       The experiment splits <b>{group.unitKind}</b> units, but {results.metric.metric} is measured on
       <b>{results.metric.unitKind}</b>: nothing joins. Pick a metric of {group.unitKind}.
     </div>
-  {:else if group.units === 0 && group.mixed === 0}
+  {:else if group.units === 0}
     <p class="muted">No exposures yet.</p>
   {:else}
     {#if mismatch(group)}

@@ -33,7 +33,9 @@ final case class VariationResult(
 )
 
 /** The results of an iteration of an experiment for the units of one kind (normally the one of its rollout).
-  * `mixed`: units that saw several variations (left out: the rollout changed under them, or their key is shared).
+  * Each unit counts with the variation it saw first, whatever it saw after (intention-to-treat): units leaving the
+  * experiment, or seeing another variation, never skew the comparison, they only dilute it.
+  * `mixed`: of the units, those that saw several variations of the rule (a key shared by several people...).
   * `sameUnit`: whether the metric is measured on these units; if not, nothing can be joined. */
 final case class UnitResults(unitKind: String, sameUnit: Boolean, units: Long, mixed: Long, variations: List[VariationResult])
 
@@ -174,13 +176,15 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
     yield
       val expected = run.snapshot.weights.map(w => w.variation -> w.weight.toDouble / Bucketing.TotalWeight).toMap
       val byKind = rows.groupBy(_.unitKind).toList.sortBy(_._1).map { (unitKind, group) =>
-        val clean = group.filter(_.mixed == 0).sortBy(_.variation)
+        val byVariation = group.groupBy(_.variation).toList.sortBy(_._1).map { (_, rows) =>
+          rows.reduce((a, b) => a.copy(mixed = 0, units = a.units + b.units, converted = a.converted + b.converted, sum = a.sum + b.sum, sumSq = a.sumSq + b.sumSq))
+        }
         UnitResults(
           unitKind,
           unitKind == description.unitKind,
-          clean.map(_.units).sum,
+          byVariation.map(_.units).sum,
           group.filter(_.mixed != 0).map(_.units).sum,
-          compare(clean, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
+          compare(byVariation, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
         )
       }
       // Before any exposure: the unit of the rollout, with nothing in it yet

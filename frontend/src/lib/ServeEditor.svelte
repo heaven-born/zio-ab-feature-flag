@@ -3,8 +3,10 @@
 
   /** What a rule or the default rule serves: { variation } or { rollout }.
     * part: 'choice' (the radios and the variation), 'rollout' (the percentages, when a rollout) or both.
-    * footer: shown at the bottom of the rollout box (the experiment on it). */
-  let { serve = $bindable(), variations, fields, type, part = 'both', footer = null } = $props()
+    * footer: shown at the bottom of the rollout box (the experiment on it). locked: an experiment runs on it, so what it
+    * serves stays. */
+  let { serve = $bindable(), variations, fields, type, part = 'both', footer = null, locked = false } = $props()
+  const lockedTitle = 'An experiment runs on this rule: stop it to change it'
 
   const key = $derived(keyField(fields))
   const group = `serve-${nextGroup++}` // the radios of this editor
@@ -75,14 +77,7 @@
     else delete serve.rollout.bucketBy
   }
 
-  // The control of an experiment: the variation the others are compared with. By default the first one with a share.
-  const served = $derived(variations.map((_, i) => i).filter((i) => weightOf(i) > 0))
-  const control = $derived(serve.rollout?.control ?? served[0] ?? 0)
-  const controlLost = $derived(serve.rollout?.control !== undefined && !served.includes(serve.rollout.control))
 
-  function setControl(value) {
-    serve.rollout.control = Number(value)
-  }
 
 </script>
 
@@ -93,6 +88,7 @@
 <!-- A percentage rollout between the variations, or one variation (picked in the list) -->
 <div class="serve">
   {#if part !== 'rollout'}
+  <fieldset class="lockable inline" disabled={locked} title={locked ? lockedTitle : ''}>
   <!-- A rollout needs two variations to split between -->
   <label class="radio" class:disabled={variations.length < 2 && !serve.rollout}
     title={variations.length < 2 ? 'Add a second variation to split between' : ''}>
@@ -108,11 +104,13 @@
       </select>
     {/if}
   </label>
+  </fieldset>
   {/if}
 
   {#if part !== 'choice' && serve.rollout}
     {@const total = weights.reduce((sum, w) => sum + w.weight, 0)}
     <div class="rollout">
+      <fieldset class="lockable" disabled={locked} title={locked ? lockedTitle : ''}>
       {#each variations as _, i}
         <div class="weight" class:flash={flashing.includes(i)}>
           <input type="number" min="0" max="100" step="0.001" value={weightOf(i) / (TOTAL_WEIGHT / 100)}
@@ -127,12 +125,13 @@
         <span class:bad={total !== TOTAL_WEIGHT}>Total {total / 1000}%{total !== TOTAL_WEIGHT ? ' (must be 100%)' : ''}</span>
         <button class="link" onclick={() => (serve.rollout.weights = evenWeights())}>split evenly</button>
       </div>
+      </fieldset>
       {#if serve.rollout}
       {@const unitLabel = serve.rollout.bucketBy ?? (key ? `${key.kind}.${key.name}` : 'the key')}
       <div class="rollout-options">
-        {#if serve.rollout.experiment}
-          <span class="muted small" title="Set when the experiment started; changing them would restart it">
-            by {unitLabel}{#if serve.rollout.seed != null}, seed {serve.rollout.seed}{/if} · set by the experiment
+        {#if locked}
+          <span class="muted small" title={lockedTitle}>
+            by {unitLabel}{#if serve.rollout.seed != null}, seed {serve.rollout.seed}{/if}
           </span>
         {:else}
         <details class="bucketing">
@@ -145,15 +144,6 @@
           </select>
         </label>
         </details>
-        {/if}
-        {#if serve.rollout.experiment}
-          <label title="The variation the others are compared with: what was served before the experiment">
-            Control
-            <select class:bad={controlLost} value={control} onchange={(e) => setControl(e.currentTarget.value)}>
-              {#if controlLost}<option value={control}>{variationLabel(variations, control, type)} (no share)</option>{/if}
-              {#each served as i}<option value={i}>{variationLabel(variations, i, type)}</option>{/each}
-            </select>
-          </label>
         {/if}
       </div>
       {/if}

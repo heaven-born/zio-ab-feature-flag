@@ -36,7 +36,16 @@
   async function save() {
     const segment = { name: editing.name.trim(), kind: editing.kind.trim(), description: editing.description, values: values(editing.text) }
     try {
-      segments = await api.saveSegment(project, env, segment)
+      try {
+        segments = await api.saveSegment(project, env, segment)
+      } catch (e) {
+        if (e.status !== 409) throw e
+        // Flags use it above (or in) running experiments: their results would mix two audiences
+        const question = `This change affects running experiments:\n\n${e.errors.map((x) => `• ${x}`).join('\n')}\n\n` +
+          'Saving starts a new iteration of each, so its results cover one audience. Save and start new iterations?'
+        if (!confirm(question)) return
+        segments = await api.saveSegment(project, env, segment, true)
+      }
       editing = null
     } catch (e) {
       editing.errors = e.errors

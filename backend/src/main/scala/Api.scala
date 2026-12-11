@@ -87,6 +87,18 @@ object Api:
           .map(Errors(_))
       )
     },
+    Method.POST / scope / "features" / string("name") / "audience" -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(
+        scoped(p, e, n).zip(body[FlagConfig](request))
+          .flatMap((project, env, name, config) => flags(_.audience(project, env, name, config)))
+      )
+    },
+    Method.POST / scope / "features" / string("name") / "reach" -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(
+        scoped(p, e, n).zip(body[FlagConfig](request))
+          .flatMap((project, env, name, config) => flags(_.reach(project, env, name, config)))
+      )
+    },
     Method.POST / scope / "features" / string("name") / "evaluate" -> handler { (p: String, e: String, n: String, request: Request) =>
       respond(
         scoped(p, e, n).zip(body[Preview](request))
@@ -94,7 +106,8 @@ object Api:
       )
     },
     Method.PUT / scope / "flags" / string("name") -> handler { (p: String, e: String, n: String, request: Request) =>
-      respond(scoped(p, e, n).zip(body[FlagConfig](request)).flatMap((project, env, name, config) => flags(_.save(project, env, name, config))))
+      val newIteration = request.queryParam("newIteration").contains("true")
+      respond(scoped(p, e, n).zip(body[FlagConfig](request)).flatMap((project, env, name, config) => flags(_.save(project, env, name, config, newIteration = newIteration))))
     },
     Method.DELETE / scope / "flags" / string("name") -> handler { (p: String, e: String, n: String, _: Request) =>
       respond(scoped(p, e, n).flatMap((project, env, name) => flags(_.deleteFlag(project, env, name))).as(Errors(Nil)))
@@ -103,7 +116,8 @@ object Api:
       respond(scoped(p, e).flatMap((project, env) => flags(_.segments(project, env))))
     },
     Method.PUT / scope / "segments" / string("name") -> handler { (p: String, e: String, name: String, request: Request) =>
-      respond(scoped(p, e).zip(body[Segment](request)).flatMap((project, env, segment) => flags(_.saveSegment(project, env, name, segment))))
+      val newIteration = request.queryParam("newIteration").contains("true")
+      respond(scoped(p, e).zip(body[Segment](request)).flatMap((project, env, segment) => flags(_.saveSegment(project, env, name, segment, newIteration))))
     },
     Method.DELETE / scope / "segments" / string("name") -> handler { (p: String, e: String, name: String, _: Request) =>
       respond(scoped(p, e).flatMap((project, env) => flags(_.deleteSegment(project, env, name))).as(Errors(Nil)))

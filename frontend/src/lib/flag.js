@@ -162,29 +162,3 @@ export function stripEmpty(config) {
   return copy
 }
 
-/** The running experiments of the saved flag that saving the draft restarts or ends, as the server decides
-  * (FlagConfig.withExperimentStarts): an experiment restarts when its weights, bucketing field, seed or rule condition
-  * change, and ends when its rule is deleted or its rollout is no longer an experiment. [{ name, what, reasons }] */
-export function experimentChanges(saved, draft) {
-  if (!saved) return []
-  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
-  const weights = (r) => r.weights.map((w) => ({ variation: w.variation, weight: w.weight }))
-  const running = [
-    ...saved.rules.filter((r) => r.id && r.rollout?.experiment).map((r) => ({ rule: r, rollout: r.rollout })),
-    ...(saved.fallthrough.rollout?.experiment ? [{ rule: null, rollout: saved.fallthrough.rollout }] : [])
-  ]
-  return running.flatMap(({ rule, rollout }) => {
-    const index = rule ? draft.rules.findIndex((r) => r.id === rule.id) : -1
-    const name = rule ? (index >= 0 ? `Rule ${index + 1}` : 'A deleted rule') : 'Default rule'
-    if (rule && index < 0) return [{ name, what: 'ends', reasons: ['its rule is deleted'] }]
-    const now = rule ? draft.rules[index].rollout : draft.fallthrough.rollout
-    if (!now?.experiment) return [{ name, what: 'ends', reasons: [now ? 'no longer an experiment' : 'no longer a rollout'] }]
-    const reasons = [
-      !same(weights(rollout), weights(now)) && 'weights',
-      !same(rollout.bucketBy || null, now.bucketBy || null) && 'Bucket by',
-      !same(rollout.seed ?? null, now.seed === '' ? null : now.seed ?? null) && 'seed',
-      rule && rule.rule !== draft.rules[index].rule && 'condition'
-    ].filter(Boolean)
-    return reasons.length ? [{ name, what: 'restarts', reasons }] : []
-  })
-}

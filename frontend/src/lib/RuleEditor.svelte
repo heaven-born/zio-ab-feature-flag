@@ -1,5 +1,5 @@
 <script>
-  import { untrack } from 'svelte'
+  import { getContext, untrack } from 'svelte'
   import { api } from './api.js'
   import { OPERATOR_LABELS, SEGMENT, operatorsOf, parseConditions, rulesText, usable, valueType } from './rules.js'
   import { fieldRef, resolveField } from './flag.js'
@@ -8,10 +8,19 @@
 
   let {
     rule = $bindable(), index = 0, count = 1, project, env, feature, fields, variations, type, segments, onmove, onremove,
-    bare = false // only the conditions: no title, moving, removing or serve
+    bare = false, // only the conditions: no title, moving, removing or serve
+    reach = null, // when evaluation never gets to it: { reach: 'never' | 'shadowed', by }
+    labels = [] // how the rules of the flag are called, by index
   } = $props()
 
   const kinds = $derived([...new Set(fields.map((f) => f.kind))])
+
+  // A running experiment owns its rule: who gets what (the condition, what it serves) waits for its stop
+  const experiments = getContext('experiments')
+  const locked = $derived(!bare && !!rule.id && !!experiments?.list.some((x) => x.rule === rule.id && x.status === 'running'))
+  const lockedTitle = 'An experiment runs on this rule: stop it to change it'
+  // Running experiments below this rule that it now takes contexts from (added, changed or moved above them)
+  const takesFrom = $derived(bare ? [] : experiments?.above?.[index] ?? [])
 
   function blank() {
     // A comparable field first (the first field may be a list, which only has contains)
@@ -93,7 +102,7 @@
       <input class="rule-name" placeholder="name it…" value={rule.description ?? ''}
         oninput={(e) => (rule.description = e.currentTarget.value)} title="A name for people: EU customers, beta testers" />
       <span class="serve-label">Serve</span>
-      <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} />
+      <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} {locked} />
     {/if}
     <span class="check {check.state}">
       <!-- In the builder a valid rule needs no mark; problems still show -->{#if check.state === 'ok'}{#if mode !== 'builder'}✓ valid{/if}{:else if check.state === 'checking'}checking…{:else if check.state === 'empty'}add a condition{:else if check.state === 'error'}✕ invalid{/if}
@@ -106,10 +115,11 @@
     {#if !bare}
       <button class="icon" disabled={index === 0} title="Move up" onclick={() => onmove(-1)}>↑</button>
       <button class="icon" disabled={index === count - 1} title="Move down" onclick={() => onmove(1)}>↓</button>
-      <button class="icon" title="Delete rule" onclick={onremove}>✕</button>
+      <button class="icon" title={locked ? lockedTitle : 'Delete rule'} disabled={locked} onclick={onremove}>✕</button>
     {/if}
   </div>
 
+  <fieldset class="lockable" disabled={locked} title={locked ? lockedTitle : ''}>
   {#if mode === 'builder'}
     {#each conditions as condition, i}
       {@const field = condition.field === SEGMENT ? null : resolveField(fields, condition.field)}
@@ -178,7 +188,22 @@
     </p>
     {#if builderError}<div class="field-error">{builderError}</div>{/if}
   {/if}
+  </fieldset>
 
+  {#if reach?.reach === 'never'}
+    <p class="above-hint small">⚠ This rule matches no one: its conditions contradict each other.</p>
+  {:else if reach?.reach === 'shadowed'}
+    <p class="above-hint small">
+      ⚠ This rule never applies: everyone it matches is already taken by {reach.by.map((j) => labels[j] ?? `Rule ${j + 1}`).join(' and ')} above.
+      Move it up or narrow the rule above.
+    </p>
+  {/if}
+  {#each takesFrom as x}
+    <p class="above-hint small">
+      ⚠ This rule takes users out of the experiment "{x.name}" ({x.below}) below it. Saving starts a new iteration
+      of the experiment, so its results don't mix the users before and after.
+    </p>
+  {/each}
   {#if check.state === 'error'}
     <ul class="field-error">{#each check.errors as e}<li>{e}</li>{/each}</ul>
   {/if}
@@ -188,7 +213,7 @@
       label={rule.description?.trim() || `Rule ${index + 1}`} />
   {/snippet}
   {#if !bare && rule.rollout}
-    <ServeEditor part="rollout" bind:serve={rule} {variations} {fields} {type} footer={experiment} />
+    <ServeEditor part="rollout" bind:serve={rule} {variations} {fields} {type} {locked} footer={experiment} />
   {:else if !bare}
     {@render experiment()}
   {/if}

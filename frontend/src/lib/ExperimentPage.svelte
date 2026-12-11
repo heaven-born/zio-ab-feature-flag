@@ -1,7 +1,8 @@
 <script>
   import { api, experimentsHash, featureHash } from './api.js'
   import { variationLabel } from './flag.js'
-  import { date, ruleLabel, splitLabel } from './experiments.js'
+  import { changeText, date, defaultAudience, differences, ruleLabel, snapshotOf, splitLabel } from './experiments.js'
+  import StartExperimentDialog from './StartExperimentDialog.svelte'
   import ResultsTable from './ResultsTable.svelte'
   import StopExperimentDialog from './StopExperimentDialog.svelte'
 
@@ -18,6 +19,9 @@
   let resultsError = $state(null)
   let editing = $state(null)
   let stopDialog = $state()
+  let startDialog = $state()
+  let view = $state(null) // the experiment's feature, with its saved flag
+  let siblings = $state([]) // the experiments of the feature
 
   $effect(() => {
     changes
@@ -32,7 +36,11 @@
       error = null
       if (iteration == null || !x.iterations.some((i) => i.number === iteration)) iteration = x.iterations[x.iterations.length - 1].number
       if (!metric) metric = x.metrics[0] ?? all[0]?.metric ?? ''
-      api.feature(project, env, x.feature).then((f) => (type = f.description.variation.type), () => {})
+      api.feature(project, env, x.feature).then((f) => {
+        view = f
+        type = f.description.variation.type
+      }, () => {})
+      api.experiments(project, env, x.feature).then((list) => (siblings = list), () => {})
     } catch (e) {
       error = e.message
     }
@@ -55,19 +63,39 @@
   const snapshot = $derived(run?.snapshot)
   const last = $derived(experiment?.iterations[experiment.iterations.length - 1])
 
+  // Running it again: on its rule as it is saved now, when the rule still serves a rollout and runs no other experiment
+  const now = $derived(experiment && view ? snapshotOf(view.flag?.config, experiment.rule) : null)
+  const busyRule = $derived(experiment ? siblings.find((x) => x.rule === experiment.rule && x.status === 'running') : null)
+  const cannotRun = $derived(
+    !now ? 'Its rule is gone or serves no percentage rollout now' : busyRule ? `"${busyRule.name}" runs on its rule` : null
+  )
+
+  // How an iteration differs from the one before it
+  const changesOf = (i) => {
+    const before = experiment.iterations.find((x) => x.number === i.number - 1)
+    return before ? differences(before.snapshot, i.snapshot, type, `the key (${i.snapshot.unitKind})`) : []
+  }
+  const changed = $derived(run ? changesOf(run) : [])
+
   function edit() {
     editing = {
       name: experiment.name,
       hypothesis: experiment.hypothesis,
       primary: experiment.metrics[0] ?? metrics[0]?.metric ?? '',
-      secondary: experiment.metrics.slice(1)
+      secondary: experiment.metrics.slice(1),
+      control: String(last.snapshot.control)
     }
   }
 
   async function saveEdit() {
     try {
       const metricsList = [editing.primary, ...editing.secondary.filter((m) => m !== editing.primary)].filter(Boolean)
-      experiment = await api.editExperiment(project, env, id, { name: editing.name, hypothesis: editing.hypothesis, metrics: metricsList })
+      experiment = await api.editExperiment(project, env, id, {
+        name: editing.name,
+        hypothesis: editing.hypothesis,
+        metrics: metricsList,
+        ...(experiment.status === 'running' ? { control: Number(editing.control) } : {})
+      })
       editing = null
     } catch (e) {
       error = e.message
@@ -84,6 +112,13 @@
     <h1>{experiment.name} <span class="badge {experiment.status}">{experiment.status}</span></h1>
     <div class="spacer"></div>
     {#if !editing}<button onclick={edit}>Edit</button>{/if}
+    {#if experiment.status !== 'running' && view}
+      <button onclick={() => startDialog.open(experiment)} disabled={!!cannotRun}
+        title={cannotRun ?? `Run it again, as iteration ${last.number + 1}`}>Run again</button>
+      <StartExperimentDialog bind:this={startDialog} {project} {env} feature={experiment.feature} rule={experiment.rule}
+        label={now ? ruleLabel(now) : ruleLabel(last.snapshot)} config={view.flag?.config} fields={view.description.fields}
+        {metrics} {type} onstarted={(x) => { experiment = x; iteration = x.iterations[x.iterations.length - 1].number }} />
+    {/if}
     {#if experiment.status === 'running'}
       <button class="danger" onclick={() => stopDialog.open()}>Stop</button>
       <StopExperimentDialog bind:this={stopDialog} {project} {env} {experiment} {type} onstopped={(x) => (experiment = x)} />
@@ -108,6 +143,16 @@
           {/each}
         </div>
       {/if}
+      {#if experiment.status === 'running'}
+        <label class="field">
+          Control
+          <select bind:value={editing.control} title="The variation the others are compared with; who gets what stays">
+            {#each last.snapshot.weights.filter((w) => w.weight > 0) as w (w.variation)}
+              <option value={String(w.variation)}>{variationLabel(last.snapshot.variations, w.variation, type)}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
       <div class="row">
         <button class="primary" disabled={!editing.name.trim()} onclick={saveEdit}>Save</button>
         <button onclick={() => (editing = null)}>Cancel</button>
@@ -118,29 +163,57 @@
   <dl class="experiment-meta">
     <dt>Hypothesis</dt><dd>{experiment.hypothesis || '—'}</dd>
     <dt>Feature</dt><dd><a href={featureHash(project, env, experiment.feature)}>{experiment.feature}</a></dd>
-    <dt>Rule</dt>
-    <dd>
-      {ruleLabel(last.snapshot)}
-      {#if last.snapshot.condition}<code class="small">{last.snapshot.condition}</code>{/if}
-      {#if experiment.status !== 'running' && last.stopReason === 'the rule was deleted'}<span class="muted small">(deleted)</span>{/if}
-    </dd>
     <dt>Metrics</dt><dd>{experiment.metrics.length ? `${experiment.metrics[0]} (primary)${experiment.metrics.slice(1).map((m) => `, ${m}`).join('')}` : '—'}</dd>
     {#if experiment.winner != null}
       <dt>Winner</dt><dd><b>{variationLabel(last.snapshot.variations, experiment.winner, type)}</b></dd>
     {/if}
   </dl>
 
+  <section class="card">
+    <div class="results-head">
+      <h2>Rule</h2>
+      <select bind:value={iteration} aria-label="Iteration">
+        {#each [...experiment.iterations].reverse() as i (i.number)}
+          {@const diff = changesOf(i)}
+          <option value={i.number}>
+            #{i.number} · {date(i.startedAt)}{i.stoppedAt ? ` – ${date(i.stoppedAt)}` : ' – running'}{diff.length ? ` · ${diff.map((d) => d.what).join(', ')}` : ''}
+          </option>
+        {/each}
+      </select>
+    </div>
+    {#if snapshot}
+      <dl class="experiment-meta">
+        <dt>Rule</dt>
+        <dd>
+          {ruleLabel(snapshot)}
+          {#if snapshot.condition}<code class="small">{snapshot.condition}</code>
+          {:else if defaultAudience(snapshot)}<span class="muted small">— {defaultAudience(snapshot)}</span>{/if}
+          {#if run.stopReason === 'the rule was deleted'}<span class="muted small">(deleted)</span>{/if}
+        </dd>
+        <dt>Split</dt><dd>{splitLabel(snapshot, type)}</dd>
+        <dt>Control</dt><dd>{variationLabel(snapshot.variations, snapshot.control, type)}</dd>
+        <dt>Unit</dt><dd>{snapshot.bucketBy ?? `the key (${snapshot.unitKind})`}{#if snapshot.seed != null} <span class="muted small">· seed {snapshot.seed}</span>{/if}</dd>
+        {#if run.number > 1}
+          <dt>Changes</dt>
+          <dd>
+            {#if changed.length === 0}
+              <span class="muted">Same as iteration {run.number - 1}</span>
+            {:else}
+              Since iteration {run.number - 1}:
+              {#each changed as d, i}{i > 0 ? '; ' : ' '}<span class:changed={d.assigns}>{changeText(d)}</span>{/each}
+            {/if}
+          </dd>
+        {/if}
+        {#if run.stoppedAt}
+          <dt>Stopped</dt><dd>{date(run.stoppedAt)}{run.stopReason !== 'stopped' ? ` · ${run.stopReason}` : ''}</dd>
+        {/if}
+      </dl>
+    {/if}
+  </section>
+
   <section class="card results">
     <div class="results-head">
       <h2>Results</h2>
-      <label>
-        Iteration
-        <select bind:value={iteration}>
-          {#each [...experiment.iterations].reverse() as i (i.number)}
-            <option value={i.number}>#{i.number} · {date(i.startedAt)}{i.stoppedAt ? ` – ${date(i.stoppedAt)}` : ' – running'}</option>
-          {/each}
-        </select>
-      </label>
       <label>
         Metric
         <select bind:value={metric}>
@@ -150,14 +223,6 @@
         </select>
       </label>
     </div>
-    {#if snapshot}
-      <p class="muted">
-        {ruleLabel(snapshot)}{#if snapshot.condition} (<code>{snapshot.condition}</code>){/if}:
-        {splitLabel(snapshot, type)}, control <b>{variationLabel(snapshot.variations, snapshot.control, type)}</b>,
-        by {snapshot.bucketBy ?? `the key (${snapshot.unitKind})`}{#if snapshot.seed != null}, seed {snapshot.seed}{/if}.
-        {#if run.stoppedAt}{run.stopReason === 'stopped' ? 'Stopped.' : `Stopped: ${run.stopReason}.`}{/if}
-      </p>
-    {/if}
     {#if resultsError}<div class="alert error">{resultsError}</div>
     {:else if results && snapshot}<ResultsTable {results} variations={snapshot.variations} {type} />{/if}
   </section>

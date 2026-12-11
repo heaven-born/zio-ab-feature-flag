@@ -86,6 +86,12 @@ final class FlagRepository(db: Db):
     * transaction (the experiments of the flag). */
   def save[A](project: ProjectName, environment: EnvironmentName, config: FlagConfig)(also: Connection => A): Task[A] =
     db.transaction { c =>
+      writeFlag(c, project, environment, config)
+      also(c)
+    }
+
+  /** Saves the flag as the next version, in the transaction of `c`. */
+  def writeFlag(c: Connection, project: ProjectName, environment: EnvironmentName, config: FlagConfig): Unit =
       val statement = c.prepareStatement(
         """insert into flags (project, environment, feature, config, version, updated_at) values (?, ?, ?, ?::jsonb, 1, now())
           |on conflict (environment, project, feature) do update
@@ -96,8 +102,6 @@ final class FlagRepository(db: Db):
       statement.setString(3, config.feature.value)
       statement.setString(4, config.toJson)
       statement.executeUpdate()
-      also(c)
-    }
 
   /** Runs `f` in a transaction of its own. */
   def transaction[A](f: Connection => A): Task[A] = db.transaction(f)
@@ -121,7 +125,10 @@ final class FlagRepository(db: Db):
     }
 
   def saveSegment(project: ProjectName, environment: EnvironmentName, segment: Segment): Task[Unit] =
-    db.transaction { c =>
+    db.transaction(writeSegment(_, project, environment, segment))
+
+  /** Saves the segment, in the transaction of `c`. */
+  def writeSegment(c: Connection, project: ProjectName, environment: EnvironmentName, segment: Segment): Unit =
       val statement = c.prepareStatement(
         """insert into segments (project, environment, name, segment, updated_at) values (?, ?, ?, ?::jsonb, now())
           |on conflict (project, environment, name) do update set segment = excluded.segment, updated_at = now()""".stripMargin
@@ -131,7 +138,6 @@ final class FlagRepository(db: Db):
       statement.setString(3, segment.name)
       statement.setString(4, segment.toJson)
       statement.executeUpdate()
-    }
 
   def deleteSegment(project: ProjectName, environment: EnvironmentName, name: String): Task[Boolean] =
     db.transaction(c => delete(c, "delete from segments where project = ? and environment = ? and name = ?", project.value, environment.value, name))

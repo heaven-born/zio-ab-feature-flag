@@ -1,7 +1,7 @@
 <script>
   import { setContext, untrack } from 'svelte'
   import { api, listHash } from './api.js'
-  import { ago, clone, experimentChanges, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
+  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
   import PreviewPanel from './PreviewPanel.svelte'
   import ExperimentControls from './ExperimentControls.svelte'
@@ -26,8 +26,49 @@
   let nextKey = 0
 
   // The experiments of the flag, for the rules (ExperimentControls): starting or stopping one needs the flag saved
-  const experiments = $state({ project, env, feature: name, list: [], metrics: [], fields: [], blocked: null, reload: () => load() })
+  const experiments = $state({ project, env, feature: name, list: [], metrics: [], fields: [], saved: null, above: {}, blocked: null, reload: () => load() })
   setContext('experiments', experiments)
+  // For each rule of the draft above a running experiment, the experiments it takes users from: saving starts
+  // their next iteration (the server proves when an edit leaves their audience as it is)
+  let audienceTimer
+  $effect(() => {
+    const flag = draft && stripEmpty(draft)
+    const running = experiments.list.some((x) => x.status === 'running')
+    clearTimeout(audienceTimer)
+    if (!flag || !running || !view?.flag) {
+      experiments.above = {}
+      return
+    }
+    audienceTimer = setTimeout(async () => {
+      try {
+        const hints = {}
+        for (const shift of await api.audience(project, env, name, flag))
+          for (const i of shift.takers) (hints[i] ??= []).push({ name: shift.name, below: shift.rule })
+        experiments.above = hints
+      } catch {
+        experiments.above = {}
+      }
+    }, 400)
+  })
+  // The rules of the draft evaluation never gets to (matching nothing, or taken by rules above), by index
+  let unreachable = $state({})
+  let reachTimer
+  $effect(() => {
+    const flag = draft && stripEmpty(draft)
+    clearTimeout(reachTimer)
+    if (!flag || flag.rules.length === 0) {
+      unreachable = {}
+      return
+    }
+    reachTimer = setTimeout(async () => {
+      try {
+        unreachable = Object.fromEntries((await api.reach(project, env, name, flag)).map((r) => [r.index, r]))
+      } catch {
+        unreachable = {}
+      }
+    }, 400)
+  })
+  const fallthroughLocked = $derived(experiments.list.some((x) => x.rule === 'fallthrough' && x.status === 'running'))
 
   // The editor's mode (modes.js): the one last picked for this flag, if it shows the flag, else the simplest that does
   let mode = $state('basic')
@@ -39,6 +80,7 @@
   const normalized = (config) => JSON.stringify(stripEmpty(config))
   const dirty = $derived(draft !== null && normalized(draft) !== original)
   $effect(() => {
+    experiments.saved = view?.flag?.config ?? null
     experiments.blocked = dirty ? 'Save or discard your changes first' : !view?.flag ? 'Create the flag first' : null
   })
   const fields = $derived(view?.description.fields ?? [])
@@ -95,19 +137,19 @@
   }
 
   async function save() {
-    const changes = experimentChanges(view.flag?.config, stripEmpty(draft))
-    if (changes.length > 0) {
-      const lines = changes.map((c) =>
-        c.what === 'restarts'
-          ? `• ${c.name}: the experiment restarts (changed: ${c.reasons.join(', ')}). Its results count again from now; the units seen so far are left out.`
-          : `• ${c.name}: the experiment ends (${c.reasons.join(', ')}).`
-      )
-      if (!confirm(`Saving changes running experiments:\n\n${lines.join('\n')}\n\nSave anyway?`)) return
-    }
     saving = true
     saveErrors = []
     try {
-      apply(await api.saveFlag(project, env, name, stripEmpty(draft)))
+      try {
+        apply(await api.saveFlag(project, env, name, stripEmpty(draft)))
+      } catch (e) {
+        if (e.status !== 409) throw e
+        // The edit changes who reaches running experiments: their results would mix two audiences
+        const question = `This change affects running experiments:\n\n${e.errors.map((x) => `• ${x}`).join('\n')}\n\n` +
+          'Saving starts a new iteration of each, so its results cover one audience. Save and start new iterations?'
+        if (!confirm(question)) return
+        apply(await api.saveFlag(project, env, name, stripEmpty(draft), true))
+      }
       flash(`Saved: apps in ${env} get it now`)
     } catch (e) {
       saveErrors = e.errors
@@ -321,6 +363,8 @@
       {#each draft.rules as rule, i (rule._key)}
         <RuleEditor
           bind:rule={draft.rules[i]}
+          reach={unreachable[i] ?? null}
+          labels={draft.rules.map((r, j) => r.description?.trim() || `Rule ${j + 1}`)}
           index={i}
           count={draft.rules.length}
           {project}
@@ -342,10 +386,10 @@
       <p class="muted">Served when the flag is on and no rule matches.</p>
       <div class="serve-line">
         <span class="label">Serve</span>
-        <ServeEditor part="choice" bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} />
+        <ServeEditor part="choice" bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} locked={fallthroughLocked} />
       </div>
       {#if draft.fallthrough.rollout}
-        <ServeEditor part="rollout" bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} footer={fallthroughExperiment} />
+        <ServeEditor part="rollout" bind:serve={draft.fallthrough} variations={draft.variations} {fields} {type} locked={fallthroughLocked} footer={fallthroughExperiment} />
       {/if}
       {#snippet fallthroughExperiment()}
         <ExperimentControls rule="fallthrough" serve={draft.fallthrough} variations={draft.variations} {type} label="Default rule" />
