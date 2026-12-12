@@ -116,6 +116,26 @@ final class FlagRepository(db: Db):
       delete(c, "delete from features where project = ? and environment = ? and name = ?", project.value, environment.value, name.value)
     }
 
+  /** What people say of the project's features, by feature. */
+  def featureSettings(project: ProjectName): Task[Map[FeatureName, FeatureSettings]] =
+    db.transaction { c =>
+      val statement = c.prepareStatement("select feature, settings::text from feature_settings where project = ?")
+      statement.setString(1, project.value)
+      rows(statement)(r => FeatureName(r.getString(1)) -> decode[FeatureSettings](r.getString(2))).toMap
+    }
+
+  def saveFeatureSettings(project: ProjectName, feature: FeatureName, settings: FeatureSettings): Task[Unit] =
+    db.transaction { c =>
+      val statement = c.prepareStatement(
+        """insert into feature_settings (project, feature, settings, updated_at) values (?, ?, ?::jsonb, now())
+          |on conflict (project, feature) do update set settings = excluded.settings, updated_at = now()""".stripMargin
+      )
+      statement.setString(1, project.value)
+      statement.setString(2, feature.value)
+      statement.setString(3, settings.toJson)
+      statement.executeUpdate()
+    }
+
   def segments(project: ProjectName, environment: EnvironmentName): Task[List[Segment]] =
     db.transaction { c =>
       val statement = c.prepareStatement("select segment::text from segments where project = ? and environment = ? order by name")

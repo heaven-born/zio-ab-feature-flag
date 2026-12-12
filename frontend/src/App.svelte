@@ -146,7 +146,7 @@
     <div class="alert error">There is no environment '{env}'. Pick one at the top.</div>
   {:else if route.name}
     {#key `${project}/${env}/${route.name}`}
-      <FlagEditor {project} {env} name={route.name} {changes} focus={route.query?.rule ?? null} />
+      <FlagEditor {project} {env} name={route.name} {changes} focus={route.query?.rule ?? null} tab={route.tab ?? 'targeting'} />
     {/key}
   {:else if route.page === 'experiment'}
     {#key `${project}/${env}/${route.id}`}

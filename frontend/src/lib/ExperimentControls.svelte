@@ -1,6 +1,6 @@
 <script>
   import { getContext } from 'svelte'
-  import { experimentHash, experimentsHash } from './api.js'
+  import { experimentHash, featureHash } from './api.js'
   import { ofRule, shortDate } from './experiments.js'
   import StopExperimentDialog from './StopExperimentDialog.svelte'
   import StartExperimentDialog from './StartExperimentDialog.svelte'
@@ -48,7 +48,7 @@
     </button>
   {/if}
   {#if mine.count > 0 && (serve.rollout || mine.running)}
-    <a class="small" href={experimentsHash(ctx.project, ctx.env, { feature: ctx.feature, rule })}>
+    <a class="small" href={featureHash(ctx.project, ctx.env, ctx.feature, rule, 'experiments')}>
       {mine.count === 1 ? '1 experiment' : `${mine.count} experiments`} of this rule →
     </a>
   {/if}

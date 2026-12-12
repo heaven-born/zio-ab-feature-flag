@@ -16,8 +16,32 @@ final case class FeatureView(
   publishedAt: String,
   removedAt: Option[String],
   flag: Option[FlagView],
-  problems: List[String]
+  problems: List[String],
+  settings: FeatureSettings = FeatureSettings()
 )
+
+/** What people say of a feature, for all its environments (the code says the rest): what it is for, tags to find it
+  * by, links (its ticket, design, docs). */
+final case class FeatureSettings(description: String = "", tags: List[String] = Nil, links: List[FeatureLink] = Nil)
+final case class FeatureLink(title: String, url: String)
+
+object FeatureLink:
+  given JsonCodec[FeatureLink] = DeriveJsonCodec.gen
+
+object FeatureSettings:
+  given JsonCodec[FeatureSettings] = DeriveJsonCodec.gen
+
+  /** Trimmed: tags lowercase, once each; links without a URL dropped. */
+  def cleaned(s: FeatureSettings): FeatureSettings =
+    FeatureSettings(
+      s.description.trim,
+      s.tags.map(_.trim.toLowerCase).filter(_.nonEmpty).distinct,
+      s.links.map(l => FeatureLink(l.title.trim, l.url.trim)).filter(_.url.nonEmpty)
+    )
+
+  def errors(s: FeatureSettings): List[String] =
+    s.links.filterNot(l => l.url.startsWith("http://") || l.url.startsWith("https://")).map(l => s"Link '${l.url}' is not an http(s) URL") ++
+      s.tags.filterNot(_.matches("[a-z0-9][a-z0-9._-]*")).map(t => s"Tag '$t': letters, digits, '.', '_' and '-' only")
 
 final case class FlagView(config: FlagConfig, version: Long, updatedAt: String)
 
@@ -142,9 +166,25 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
       features <- repository.features(project, environment)
       flags    <- repository.flags(project, environment)
       segments <- repository.segments(project, environment)
+      settings <- repository.featureSettings(project)
     yield
       val byFeature = flags.map(f => f.config.feature -> f).toMap
-      features.map(feature => view(feature, byFeature.get(feature.description.feature), segments))
+      features.map { feature =>
+        view(feature, byFeature.get(feature.description.feature), segments)
+          .copy(settings = settings.getOrElse(feature.description.feature, FeatureSettings()))
+      }
+
+  /** Saves what people say of a feature (for all the environments of the project). */
+  def saveSettings(project: ProjectName, environment: EnvironmentName, name: FeatureName, settings: FeatureSettings): IO[ApiError | Throwable, FeatureView] =
+    val cleaned = FeatureSettings.cleaned(settings)
+    for
+      _ <- feature(project, environment, name)
+      errors = FeatureSettings.errors(cleaned)
+      _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
+      _ <- repository.saveFeatureSettings(project, name, cleaned)
+      _ <- changes.publish(Change.Flags(project, environment))
+      saved <- feature(project, environment, name)
+    yield saved
 
   def feature(project: ProjectName, environment: EnvironmentName, name: FeatureName): IO[ApiError | Throwable, FeatureView] =
     features(project, environment).flatMap(all =>

@@ -7,6 +7,7 @@
   let features = $state(null)
   let error = $state(null)
   let query = $state('')
+  let tag = $state(null) // a tag clicked: only the features that have it
 
   $effect(() => {
     changes
@@ -22,10 +23,14 @@
     }
   }
 
+  // The search matches the name, the tags and the description (About, in the feature's settings)
+  const matches = (f, q) =>
+    !q ||
+    f.description.feature.toLowerCase().includes(q) ||
+    (f.settings?.tags ?? []).some((t) => t.includes(q)) ||
+    (f.settings?.description ?? '').toLowerCase().includes(q)
   const shown = $derived(
-    (features ?? []).filter((f) =>
-      f.description.feature.toLowerCase().includes(query.trim().toLowerCase())
-    )
+    (features ?? []).filter((f) => matches(f, query.trim().toLowerCase()) && (!tag || (f.settings?.tags ?? []).includes(tag)))
   )
 
   function serving(flag, type) {
@@ -41,8 +46,13 @@
 
 <div class="page-head">
   <h1>Features <span class="muted env-title">of {project} in {env}</span></h1>
-  <input class="search" placeholder="Search features" bind:value={query} />
+  <input class="search" placeholder="Search by name, tag or description" bind:value={query} />
 </div>
+{#if tag}
+  <div class="experiments-filters">
+    <span class="chip">tag {tag}<button title="All tags" onclick={() => (tag = null)}>×</button></span>
+  </div>
+{/if}
 
 {#if error}
   <div class="alert error">{error}</div>
@@ -68,6 +78,12 @@
             <a href={featureHash(project, env, f.description.feature)} class="name">{f.description.feature}</a>
             {#if f.problems.length}<span class="badge warn" title={f.problems.join('\n')}>invalid</span>{/if}
             {#if f.removedAt}<span class="badge warn" title="The last publication of all features (featuresPublish --prune) did not have it">not in code</span>{/if}
+            {#if f.settings?.tags?.length}
+              <div class="feature-tags">
+                {#each f.settings.tags as t}<button class="tag-chip" class:active={tag === t} title="Only the features tagged {t}"
+                  onclick={(e) => { e.stopPropagation(); tag = tag === t ? null : t }}>{t}</button>{/each}
+              </div>
+            {/if}
           </td>
           <td><span class="tag">{f.description.variation.type}</span></td>
           <td class="mono">{formatValue(f.description.variation.fallback)}</td>

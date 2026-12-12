@@ -1,15 +1,18 @@
 <script>
   import { setContext, untrack } from 'svelte'
-  import { api, listHash } from './api.js'
-  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors } from './flag.js'
+  import { api, listHash, featureHash } from './api.js'
+  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors, setVariationColor } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
+  import ExperimentList from './ExperimentList.svelte'
+  import ColorPicker from './ColorPicker.svelte'
+  import FeatureSettingsCard from './FeatureSettingsCard.svelte'
   import PreviewPanel from './PreviewPanel.svelte'
   import ExperimentControls from './ExperimentControls.svelte'
   import VariationsEditor from './VariationsEditor.svelte'
   import RuleEditor from './RuleEditor.svelte'
   import ServeEditor from './ServeEditor.svelte'
 
-  let { project, env, name, changes, focus = null } = $props()
+  let { project, env, name, changes, focus = null, tab = 'targeting' } = $props()
 
   let view = $state(null) // the feature from the server, with its saved flag
   let pending = $state(null) // a newer version from the server, while there are unsaved changes
@@ -80,7 +83,7 @@
   let focusedDefault = $state(false)
   let focusedOnce = null // the rule already shown: live reloads of the flag do not scroll again
   $effect(() => {
-    if (!focus || !view || !draft || focusedOnce === focus) return
+    if (!focus || !view || !draft || focusedOnce === focus || tab !== 'targeting') return
     focusedOnce = focus
     untrack(() => {
       focusTick++
@@ -97,6 +100,26 @@
 
   const type = $derived(view?.description.variation.type)
 
+
+  // The tabs of the feature's page; Try it is a panel next to any of them
+  const TABS = [
+    { id: 'targeting', label: 'Targeting' },
+    { id: 'variations', label: 'Variations' },
+    { id: 'experiments', label: 'Experiments' },
+    { id: 'context', label: 'Context' },
+    { id: 'history', label: 'History' },
+    { id: 'settings', label: 'Settings' }
+  ]
+  let trying = $state(false) // the Try it panel open
+  // What each tab edits: a dot on the tab while it has unsaved changes
+  const PARTS = { targeting: ['on', 'offVariation', 'targets', 'rules', 'fallthrough'], variations: ['variations'], settings: ['colors'] }
+  const partOf = (text, keys) => {
+    if (!text) return ''
+    const config = JSON.parse(text)
+    return JSON.stringify(keys.map((k) => config[k] ?? null))
+  }
+  const changedTab = (id) =>
+    !!PARTS[id] && draft !== null && partOf(normalized(draft), PARTS[id]) !== partOf(original, PARTS[id])
 
   // The flag as text, its keys sorted: an edit undone (a rollout switched off and back on) is no change
   const sorted = (x) =>
@@ -217,12 +240,17 @@
   }
 </script>
 
+<!-- A click outside the Try it panel (but for its button, which toggles it) closes it -->
+<svelte:window onclick={(e) => trying && !e.target.closest?.('.try-panel, [data-try-toggle]') && (trying = false)} />
+
+
 {#if loadError && !view}
   <a href={listHash(project, env)}>← Features</a>
   <div class="alert error">{loadError}</div>
 {:else if !view || !draft}
   <p class="muted">Loading…</p>
 {:else}
+<div class="feature-page">
   <div class="toolbar">
     <a href={listHash(project, env)} class="back">← Features</a>
     <h1>{name}</h1>
@@ -230,16 +258,28 @@
     <span class="env-chip" class:production={env.startsWith('prod')}>{env}</span>
     <div class="spacer"></div>
     {#if notice}<span class="notice">{notice}</span>{/if}
-    {#if dirty}<span class="muted small">unsaved changes</span>{/if}
+    {#if !draft.on}
+      <!-- Off: what everyone gets, next to the switch that turns it back on -->
+      <span class="off-serve">Off: everyone gets
+        <select bind:value={draft.offVariation} title="What the flag serves when it is off">
+          {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
+        </select>
+      </span>
+    {/if}
     <label class="switch" title="An off flag serves its off variation, whatever the rules">
       <input type="checkbox" bind:checked={draft.on} />
       <span class="slider"></span>
       <span>{draft.on ? 'On' : 'Off'}</span>
     </label>
+    <button class:active={trying} data-try-toggle onclick={() => (trying = !trying)} title="What the flag, as edited here, serves for a context">Try it</button>
     <button disabled={!dirty} onclick={discard}>Discard</button>
-    <button class="primary" disabled={saving || !(dirty || !view.flag)} onclick={save}>
-      {view.flag ? 'Save' : 'Create flag'}
-    </button>
+    <!-- The mark sticks out to the right of Save: it does not shift the toolbar when it shows -->
+    <span class="save-wrap">
+      <button class="primary" disabled={saving || !(dirty || !view.flag)} onclick={save}>
+        {view.flag ? 'Save' : 'Create flag'}
+      </button>
+      {#if dirty}<span class="unsaved-mark" title="Unsaved changes" aria-label="Unsaved changes">!</span>{/if}
+    </span>
   </div>
 
   {#if pending}
@@ -276,40 +316,17 @@
     </div>
   {/if}
 
-  <!-- What the switch means: when off, everyone gets one variation, whatever is set up below -->
-  <div class="status-line" class:off={!draft.on}>
-    <span class="state">{draft.on ? 'On' : 'Off'}</span>
-    {#if draft.on}
-      <span>Serves what is set up below. When turned off, everyone gets</span>
-    {:else}
-      <span>Everyone gets</span>
-    {/if}
-    <select bind:value={draft.offVariation} title="What the flag serves when it is off">
-      {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
-    </select>
-    {#if !draft.on}<span class="muted">(the off variation)</span>{/if}
-  </div>
+  <nav class="feature-tabs">
+    {#each TABS as t}
+      <a href={featureHash(project, env, name, null, t.id)} class:active={tab === t.id}>{t.label}{#if changedTab(t.id)}<span
+        class="tab-dot" title="Unsaved changes"></span>{/if}</a>
+    {/each}
+  </nav>
+
+  <!-- The tabs stay in the page, hidden: the editors keep their state (folded rules, builder or text) -->
+  <div hidden={tab !== 'targeting'}>
 
   {#key generation}
-    <section class="card">
-      <h2>Variations</h2>
-      {#snippet fallbackText()}
-        {#if fallback != null}, the fallback is
-          <!-- A boolean or an enum by its value; other types by the variation's index (their values may be long) -->
-          <span class="variation-name" title="The fallback in the code: served when the flag cannot be evaluated">{#if fallbackAt < 0}<code
-            >{formatValue(fallback)}</code> (no variation has it){:else}<span class="swatch" style="background: {colors[fallbackAt]}"></span>{#if
-            type === 'boolean' || type === 'enum'}{formatValue(fallback)}{:else}#{fallbackAt}{/if}{/if}</span>{/if}.
-      {/snippet}
-      {#if view.description.variation.type === 'boolean'}
-        <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>{@render fallbackText()}</p>
-      {:else if view.description.variation.type === 'enum'}
-        <p class="muted">An enum: it serves one of the values the code has{@render fallbackText()}</p>
-      {:else}
-        <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>{@render fallbackText()}</p>
-      {/if}
-      <VariationsEditor bind:config={draft} type={view.description.variation.type}
-        values={view.description.variation.values} fallback={view.description.variation.fallback} />
-    </section>
 
     {#if !draft.on}
       <div class="alert info">
@@ -380,15 +397,46 @@
       {#if !draft.fallthrough.rollout}{@render fallthroughExperiment()}{/if}
     </section>
   {/key}
+  </div>
 
-  <section class="card">
-    <h2>Try it</h2>
-    <p class="muted">Type a context to see what this flag, as edited here (saved or not), serves for it, and why.</p>
-    <PreviewPanel {project} {env} {name} {fields} {type} config={draft} />
-  </section>
+  <div hidden={tab !== 'variations'}>
+    {#key generation}
+    <section class="card">
+      <h2>Variations</h2>
+      {#snippet fallbackText()}
+        {#if fallback != null}, the fallback is
+          <!-- A boolean or an enum by its value; other types by the variation's index (their values may be long) -->
+          <span class="variation-name" title="The fallback in the code: served when the flag cannot be evaluated">{#if fallbackAt < 0}<code
+            >{formatValue(fallback)}</code> (no variation has it){:else}<span class="swatch" style="background: {colors[fallbackAt]}"></span>{#if
+            type === 'boolean' || type === 'enum'}{formatValue(fallback)}{:else}#{fallbackAt}{/if}{/if}</span>{/if}.
+      {/snippet}
+      {#if view.description.variation.type === 'boolean'}
+        <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>{@render fallbackText()}</p>
+      {:else if view.description.variation.type === 'enum'}
+        <p class="muted">An enum: it serves one of the values the code has{@render fallbackText()}</p>
+      {:else}
+        <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>{@render fallbackText()}</p>
+      {/if}
+      <VariationsEditor bind:config={draft} type={view.description.variation.type}
+        values={view.description.variation.values} fallback={view.description.variation.fallback}
+        colorsHref={featureHash(project, env, name, null, 'settings')} />
+    </section>
+    {/key}
+  </div>
 
+  {#if tab === 'experiments'}
+    <ExperimentList {project} {env} {changes} query={{ feature: name, rule: focus }} embedded />
+  {/if}
 
+  {#if tab === 'history'}
+    <section class="card">
+      <h2>History</h2>
+      <p class="muted">Coming: who changed this flag, when and what (each saved version, with its diff), and who
+        started or stopped its experiments.</p>
+    </section>
+  {/if}
 
+  {#if tab === 'context'}
   <section class="card">
     <h2>Context</h2>
     <p class="muted">
@@ -413,6 +461,42 @@
     </table>
     <p class="muted small">Published {new Date(view.publishedAt).toLocaleString()}{view.flag ? ` · flag version ${view.flag.version}, saved ${new Date(view.flag.updatedAt).toLocaleString()}` : ''}</p>
   </section>
+  {/if}
+
+  <div hidden={tab !== 'settings'}>
+  {#key name}
+    <FeatureSettingsCard {project} {env} feature={name} settings={view.settings} onsaved={(v) => (view = { ...view, settings: v.settings })} />
+  {/key}
+
+  <section class="card stub">
+    <h2>Lifecycle <span class="badge">not implemented yet</span></h2>
+    <p class="muted">A placeholder: nothing here is saved or used yet.</p>
+    <label class="field">Type
+      <select disabled>
+        <option>Temporary: a rollout or an experiment, to be removed from the code</option>
+        <option>Permanent: a kill switch, a setting, an entitlement</option>
+      </select>
+    </label>
+    <label class="field">Remove by <input type="date" disabled /></label>
+    <div class="field">
+      Stale
+      <span class="muted small">Will say when the flag looks done: one variation served to everyone for weeks, or no evaluations
+        lately. Time to remove it from the code (and its fallback with it).</span>
+    </div>
+  </section>
+
+
+
+  <section class="card">
+    <h2>Variation colors</h2>
+    <p class="muted">How the variations are marked on this page and in its experiments. No two share a color.</p>
+    <div class="variation-colors">
+      {#each draft.variations as _, i}
+        <ColorPicker color={colors[i]} taken={colors.filter((_, j) => j !== i)} onpick={(c) => setVariationColor(draft, i, c)}
+          label="Change"><span class="color-name">{variationLabel(draft.variations, i, type)}</span></ColorPicker>
+      {/each}
+    </div>
+  </section>
 
   <section class="card danger">
     <h2>Danger zone</h2>
@@ -421,4 +505,16 @@
       <button class="danger" onclick={deleteFeature}>Delete feature</button>
     </div>
   </section>
+  </div>
+</div>
+
+<!-- Hidden when closed, not removed: the context typed in stays for the next time -->
+<aside class="try-panel" hidden={!trying}>
+    <div class="try-head">
+      <h2>Try it</h2>
+      <button class="icon" title="Close" onclick={() => (trying = false)}>✕</button>
+    </div>
+    <p class="muted small">Type a context to see what this flag, as edited here (saved or not), serves for it, and why.</p>
+    <PreviewPanel {project} {env} {name} {fields} {type} config={draft} />
+  </aside>
 {/if}

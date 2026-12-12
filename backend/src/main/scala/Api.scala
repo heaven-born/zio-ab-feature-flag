@@ -80,6 +80,9 @@ object Api:
     Method.DELETE / scope / "features" / string("name") -> handler { (p: String, e: String, n: String, _: Request) =>
       respond(scoped(p, e, n).flatMap((project, env, name) => flags(_.deleteFeature(project, env, name))).as(Errors(Nil)))
     },
+    Method.PUT / scope / "features" / string("name") / "settings" -> handler { (p: String, e: String, n: String, request: Request) =>
+      respond(scoped(p, e).zip(body[FeatureSettings](request)).flatMap((project, env, s) => flags(_.saveSettings(project, env, FeatureName(n), s))))
+    },
     Method.POST / scope / "features" / string("name") / "check-rule" -> handler { (p: String, e: String, n: String, request: Request) =>
       respond(
         scoped(p, e, n).zip(body[RuleCheck](request))

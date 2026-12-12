@@ -39,6 +39,9 @@ export const api = {
     request('POST', `${scope(project, env)}/features/${e(feature)}/check-rule`, { rule }),
   /** Saving a flag that changes who reaches a running experiment fails with 409, unless `newIteration`: it then starts
     * the experiment's next iteration. */
+  /** What people say of a feature (description, tags, links), for all the environments of its project. */
+  saveFeatureSettings: (project, env, feature, settings) =>
+    request('PUT', `${scope(project, env)}/features/${e(feature)}/settings`, settings),
   saveFlag: (project, env, feature, config, newIteration = false) =>
     request('PUT', `${scope(project, env)}/flags/${e(feature)}${newIteration ? '?newIteration=true' : ''}`, config),
   /** The running experiments whose audience saving the flag (as edited) changes: [{ experiment, name, rule, takers, reasons }]. */
@@ -86,9 +89,9 @@ export const api = {
 export const listHash = (project, env) => `#/${e(project)}/${e(env)}`
 export const segmentsHash = (project, env) => `#/${e(project)}/${e(env)}/segments`
 export const metricsHash = (project, env) => `#/${e(project)}/${e(env)}/metrics`
-/** A flag's page; with `rule` (a rule's id, or 'fallthrough'), the editor scrolls to that rule. */
-export const featureHash = (project, env, feature, rule = null) =>
-  `#/${e(project)}/${e(env)}/feature/${e(feature)}${rule ? `?rule=${e(rule)}` : ''}`
+/** A flag's page, on its `tab` (targeting by default); with `rule` (a rule's id, or 'fallthrough'), on that rule. */
+export const featureHash = (project, env, feature, rule = null, tab = null) =>
+  `#/${e(project)}/${e(env)}/feature/${e(feature)}${tab && tab !== 'targeting' ? `/${e(tab)}` : ''}${rule ? `?rule=${e(rule)}` : ''}`
 export const experimentsHash = (project, env, filter = {}) => {
   const query = new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString()
   return `#/${e(project)}/${e(env)}/experiments${query ? `?${query}` : ''}`
@@ -104,7 +107,7 @@ export function parseHash(hash) {
   const parts = path.split('/').filter((p) => p !== '').map(decodeURIComponent)
   const query = Object.fromEntries(new URLSearchParams(search))
   const [project = null, env = null] = parts
-  if (parts.length === 4 && parts[2] === 'feature') return { project, env, name: parts[3], query }
+  if ((parts.length === 4 || parts.length === 5) && parts[2] === 'feature') return { project, env, name: parts[3], tab: parts[4] ?? 'targeting', query }
   if (parts.length === 4 && parts[2] === 'experiments') return { project, env, page: 'experiment', id: parts[3], query }
   if (parts.length === 3 && ['segments', 'metrics', 'experiments'].includes(parts[2])) return { project, env, page: parts[2], query }
   return { project, env }

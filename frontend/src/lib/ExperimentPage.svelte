@@ -145,7 +145,9 @@
   }
 </script>
 
-<a href={experimentsHash(project, env, from)}>← Experiments</a>
+<a href={from.in === 'feature' && from.feature ? featureHash(project, env, from.feature, from.rule ?? null, 'experiments') : experimentsHash(project, env, from)}>
+  ← {from.in === 'feature' && from.feature ? `${from.feature} experiments` : 'Experiments'}
+</a>
 
 {#if error}<div class="alert error">{error}</div>{/if}
 

@@ -5,7 +5,7 @@
 
   /** The experiments of a project in an environment, running and stopped, with a search: by name, feature, rule,
     * hypothesis or metric. `query`: from the address (q, status, feature, rule), so a rule can link to its own. */
-  let { project, env, changes, query = {} } = $props()
+  let { project, env, changes, query = {}, embedded = false } = $props() // embedded: in a feature's page, no title
 
   let experiments = $state(null)
   let error = $state(null)
@@ -14,7 +14,8 @@
   const feature = $derived(query.feature ?? null)
   const rule = $derived(query.rule ?? null)
   // The list as filtered now: an experiment opened from it links back to it
-  const filters = $derived({ q: search.trim(), status: status === 'all' ? '' : status, feature, rule })
+  // The list as filtered now: an experiment opened from it links back to it (`in: feature`: the feature's tab)
+  const filters = $derived({ q: search.trim(), status: status === 'all' ? '' : status, feature, rule, in: embedded ? 'feature' : '' })
 
   $effect(() => {
     changes
@@ -51,14 +52,15 @@
   function without(key) {
     const { [key]: _, ...rest } = { ...query, q: search, status: status === 'all' ? '' : status }
     if (key === 'feature') delete rest.rule
-    location.hash = experimentsHash(project, env, rest)
+    // In a feature's tab, the rule is the only filter of the address
+    location.hash = embedded ? featureHash(project, env, feature, null, 'experiments') : experimentsHash(project, env, rest)
   }
 </script>
 
 {#if feature && rule}
   <a href={featureHash(project, env, feature, rule)}>← back to the rule</a>
 {/if}
-<div class="page-head">
+<div class="page-head" class:hidden={embedded}>
   <h1>Experiments <span class="muted env-title">of {project} in {env}</span></h1>
 </div>
 
@@ -69,7 +71,7 @@
     <option value="running">running</option>
     <option value="stopped">stopped</option>
   </select>
-  {#if feature}<span class="chip">feature {feature}<button title="All features" onclick={() => without('feature')}>×</button></span>{/if}
+  {#if feature && !embedded}<span class="chip">feature {feature}<button title="All features" onclick={() => without('feature')}>×</button></span>{/if}
   {#if rule}<span class="chip">{rule === 'fallthrough' ? 'default rule' : `rule ${rule}`}<button title="All rules" onclick={() => without('rule')}>×</button></span>{/if}
 </div>
 

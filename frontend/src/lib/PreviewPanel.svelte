@@ -7,9 +7,11 @@
   /** "Who gets what": a context typed in here, evaluated by the server with the flag as edited (saved or not). */
   let { project, env, name, fields, type, config } = $props()
 
-  // The editor is remounted for another feature, so the key of the first one is the key
-  const storageKey = untrack(() => `abff.preview.${project}.${name}`)
-  let values = $state(untrack(() => JSON.parse(localStorage.getItem(storageKey) ?? '{}')))
+  // The context typed in, kept in the browser per project by attribute (customer.country...): another feature of
+  // the project with the same attributes starts from it, and so does this one after a reload
+  const storageKey = untrack(() => `abff.preview.${project}`)
+  const stored = () => JSON.parse(localStorage.getItem(storageKey) ?? '{}')
+  let values = $state(untrack(() => ({ ...JSON.parse(localStorage.getItem(`abff.preview.${project}.${name}`) ?? '{}'), ...stored() })))
   let result = $state(null)
   let errors = $state([])
 
@@ -36,7 +38,8 @@
   $effect(() => {
     const flag = stripEmpty(config)
     const ctx = context
-    localStorage.setItem(storageKey, JSON.stringify(untrack(() => values)))
+    // Merged: the attributes of the project's other features stay
+    localStorage.setItem(storageKey, JSON.stringify({ ...stored(), ...untrack(() => values) }))
     const timer = setTimeout(async () => {
       try {
         result = await api.evaluate(project, env, name, flag, ctx)

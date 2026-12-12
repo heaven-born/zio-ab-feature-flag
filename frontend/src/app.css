@@ -230,12 +230,6 @@ td.name { font-weight: 600; }
 .radio.disabled { opacity: 0.45; cursor: default; }
 .rule.bare { margin: 0; }
 .bool.enum { background: var(--accent-soft); color: var(--accent); }
-
-.status-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 14px; margin-bottom: 12px;
-  border-radius: var(--radius); background: var(--ok-soft); border: 1px solid #b7e1c4; }
-.status-line.off { background: #f1f3f5; border-color: var(--line); }
-.status-line .state { font-weight: 700; color: var(--ok); }
-.status-line.off .state { color: #495057; }
 h2 .heading-select { font: inherit; padding: 2px 6px; margin-left: 2px; vertical-align: baseline; }
 h2.who-gets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 h2.who-gets .everyone { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font-size: 14px; font-weight: 500; }
@@ -341,3 +335,37 @@ fieldset.lockable.inline:disabled > * { opacity: .65; }
   gap: 6px; padding: 8px; background: white; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 4px 16px rgba(0,0,0,0.12); }
 .color-picker .palette .swatch-button { width: 18px; height: 18px; }
 .color-picker .palette .swatch-button.current { box-shadow: 0 0 0 2px white, 0 0 0 4px var(--text, #333); }
+
+/* A feature's page: its tabs, and Try it as a panel on the right */
+.feature-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 4px 0 16px; }
+.feature-tabs a { padding: 8px 14px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 500; }
+.feature-tabs a:hover { color: inherit; }
+.feature-tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
+.tab-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #fab005; margin-left: 6px; vertical-align: 2px; }
+.try-panel { position: fixed; top: 56px; right: 0; bottom: 0; width: 400px; overflow-y: auto; background: white; border-left: 1px solid var(--line);
+  box-shadow: -8px 0 24px rgba(0,0,0,0.12); padding: 16px; z-index: 30; }
+.try-head { display: flex; align-items: center; justify-content: space-between; }
+.try-head h2 { margin: 0; }
+.page-head.hidden { display: none; }
+.toolbar button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.variation-colors { display: flex; flex-direction: column; gap: 8px; }
+.variations-actions { display: flex; align-items: center; gap: 12px; }
+.boolean-variations .colors-link { margin-left: 6px; align-self: center; }
+.variation-colors .color-picker { align-items: center; gap: 8px; }
+.variation-colors .color-name { min-width: 120px; }
+.variation-colors .color-picker .palette { top: 26px; }
+.link-row { display: flex; gap: 8px; margin-bottom: 6px; }
+.link-row input:first-child { flex: 0 0 200px; }
+.link-row input:nth-child(2) { flex: 1; }
+.card.stub { opacity: 0.75; }
+.card.stub h2 .badge { vertical-align: 2px; }
+input::placeholder, textarea::placeholder { color: #adb5bd; opacity: 1; }
+.feature-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tag-chip { padding: 1px 8px; font-size: 11px; line-height: 16px; border-radius: 10px; border: 1px solid var(--line); background: #f1f3f5; color: var(--muted); cursor: pointer; }
+.tag-chip:hover { border-color: var(--accent); color: var(--accent); }
+.tag-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.off-serve { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.off-serve select { height: 26px; padding: 0 6px; }
+.unsaved-mark { display: inline-block; width: 18px; height: 18px; border-radius: 50%; background: #fab005; color: white; font-weight: 700; font-size: 12px; line-height: 18px; text-align: center; }
+.save-wrap { position: relative; display: inline-flex; }
+.save-wrap .unsaved-mark { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 6px; }
