@@ -1,6 +1,6 @@
 <script>
   import { getContext, untrack } from 'svelte'
-  import { api } from './api.js'
+  import { api, experimentHash } from './api.js'
   import { OPERATOR_LABELS, SEGMENT, operatorsOf, parseConditions, rulesText, usable, valueType } from './rules.js'
   import { TOTAL_WEIGHT, fieldRef, resolveField, variationLabel } from './flag.js'
   import ServeEditor from './ServeEditor.svelte'
@@ -243,7 +243,7 @@
   {/if}
   {#each takesFrom as x}
     <p class="above-hint small">
-      ⚠ This rule takes users out of the experiment "{x.name}" ({x.below}) below it. Saving starts a new iteration
+      ⚠ This rule takes users out of the experiment <a href={experimentHash(project, env, x.id)}>"{x.name}"</a> ({x.below}) below it. Saving starts a new iteration
       of the experiment, so its results don't mix the users before and after.
     </p>
   {/each}

@@ -41,7 +41,7 @@
       try {
         const hints = {}
         for (const shift of await api.audience(project, env, name, flag))
-          for (const i of shift.takers) (hints[i] ??= []).push({ name: shift.name, below: shift.rule })
+          for (const i of shift.takers) (hints[i] ??= []).push({ id: shift.experiment, name: shift.name, below: shift.rule })
         experiments.above = hints
       } catch {
         experiments.above = {}
@@ -348,7 +348,7 @@
           onremove={() => draft.rules.splice(i, 1)}
         />
       {/each}
-      <button onclick={addRule}>+ Add rule</button>
+      <div class="add-rule"><button onclick={addRule}>+ Add rule</button></div>
     </section>
 
     <section class="card" class:focused={focusedDefault}>
