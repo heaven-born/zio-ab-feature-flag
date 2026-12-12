@@ -39,8 +39,6 @@
         {#each keys as f}<option value="{f.kind}.{f.name}">{f.kind}.{f.name}</option>{/each}
       </select>
     </label>
-  {:else}
-    <p class="muted small">By <code>{keys[0].kind}.{keys[0].name}</code>. Targets come before the rules.</p>
   {/if}
   <div class="targets">
     {#each config.variations as _, i}

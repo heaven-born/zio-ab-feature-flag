@@ -1,7 +1,7 @@
 <script>
   import { setContext, untrack } from 'svelte'
   import { api, listHash, featureHash } from './api.js'
-  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors, setVariationColor } from './flag.js'
+  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors, setVariationColor, keyFields } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
   import ExperimentList from './ExperimentList.svelte'
   import ColorPicker from './ColorPicker.svelte'
@@ -82,6 +82,26 @@
   let focusTick = $state(0)
   let focusedDefault = $state(false)
   let focusedOnce = null // the rule already shown: live reloads of the flag do not scroll again
+  // The off variation's ✎ (in the off notice) opens Variations, where the off variation's line blinks
+  const keys = $derived(keyFields(fields)) // the attributes targets can use
+  // How many contexts each variation targets (keys listed once each)
+  const targetCounts = $derived.by(() => {
+    const by = (draft?.variations ?? [])
+      .map((_, i) => ({ i, n: new Set((draft.targets ?? []).filter((t) => t.variation === i).flatMap((t) => t.values)).size }))
+      .filter((c) => c.n > 0)
+    return { by, total: by.reduce((sum, c) => sum + c.n, 0) }
+  })
+  // A variation in short: a boolean or an enum by its value, others by index (their values may be long)
+  const shortLabel = (i) => (type === 'boolean' || type === 'enum' ? formatValue(draft.variations[i]) : `#${i}`)
+  let offAsked = $state(false)
+  let offFlash = $state(false)
+  $effect(() => {
+    if (!offAsked || tab !== 'variations') return
+    offAsked = false
+    offFlash = true
+    requestAnimationFrame(() => document.querySelector('.off-variation')?.scrollIntoView({ block: 'center' }))
+    setTimeout(() => (offFlash = false), 1600)
+  })
   $effect(() => {
     if (!focus || !view || !draft || focusedOnce === focus || tab !== 'targeting') return
     focusedOnce = focus
@@ -112,7 +132,7 @@
   ]
   let trying = $state(false) // the Try it panel open
   // What each tab edits: a dot on the tab while it has unsaved changes
-  const PARTS = { targeting: ['on', 'offVariation', 'targets', 'rules', 'fallthrough'], variations: ['variations'], settings: ['colors'] }
+  const PARTS = { targeting: ['on', 'targets', 'rules', 'fallthrough'], variations: ['variations', 'offVariation'], settings: ['colors'] }
   const partOf = (text, keys) => {
     if (!text) return ''
     const config = JSON.parse(text)
@@ -228,7 +248,6 @@
     setTimeout(() => (notice = null), 2500)
   }
 
-  const hasTargets = (config) => (config.targets ?? []).some((t) => t.values.length > 0)
 
   function addRule() {
     draft.rules.push({ _key: nextKey++, rule: '', variation: draft.variations.length > 1 ? 1 : 0 })
@@ -258,14 +277,6 @@
     <span class="env-chip" class:production={env.startsWith('prod')}>{env}</span>
     <div class="spacer"></div>
     {#if notice}<span class="notice">{notice}</span>{/if}
-    {#if !draft.on}
-      <!-- Off: what everyone gets, next to the switch that turns it back on -->
-      <span class="off-serve">Off: everyone gets
-        <select bind:value={draft.offVariation} title="What the flag serves when it is off">
-          {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
-        </select>
-      </span>
-    {/if}
     <label class="switch" title="An off flag serves its off variation, whatever the rules">
       <input type="checkbox" bind:checked={draft.on} />
       <span class="slider"></span>
@@ -331,16 +342,24 @@
     {#if !draft.on}
       <div class="alert info">
         <b>The flag is off:</b> nothing below applies until you turn it on. Set it up, check it in Try it, then turn
-        it on and save.
+        it on and save. When <b>off</b>, everyone gets
+        <span class="variation-name"><span class="swatch" style="background: {colors[draft.offVariation]}"></span>{variationLabel(draft.variations, draft.offVariation, type)}</span>
+        <a class="edit-link" href={featureHash(project, env, name, null, 'variations')} title="Change the off variation"
+          onclick={() => (offAsked = true)}>✎</a>
       </div>
     {/if}
 
-    <!-- Folded when no target is set, as the flag is loaded: it stays as one leaves it -->
-    <details class="card foldable" open={untrack(() => hasTargets(draft))}>
+    <!-- Folded by default: its summary says how many contexts get which variation, as they skip the rules -->
+    <details class="card foldable">
       <summary>
         <div>
-          <h2>Individual targets</h2>
-          <p class="muted">Contexts listed here get their variation, whatever the rules.</p>
+          <!-- Folded: who gets what, in short, after the count (open, the fields show it); one variation: the count is its own -->
+          <h2>Individual targets{#if targetCounts.total > 0}<span class="count-badge" title="Contexts targeted">{targetCounts.total}</span><span
+            class="targets-short">{#each targetCounts.by as c}<span class="target-short">{#if targetCounts.by.length > 1}<b>{c.n}</b>{/if}<span class="swatch"
+            style="background: {colors[c.i]}"></span>{shortLabel(c.i)}</span>{/each}</span>{/if}</h2>
+          <!-- The key attribute when the feature has one (with several, the editor asks which) -->
+          <p class="muted">Contexts listed here{#if keys.length === 1}{' '}by <code>{keys[0].kind}.{keys[0].name}</code>{/if}
+            get their variation before the rules are checked.</p>
         </div>
       </summary>
       {#key draft.variations.length}
@@ -420,6 +439,17 @@
       <VariationsEditor bind:config={draft} type={view.description.variation.type}
         values={view.description.variation.values} fallback={view.description.variation.fallback}
         colorsHref={featureHash(project, env, name, null, 'settings')} />
+      <!-- What everyone gets while the flag is off, whatever the targeting -->
+      <div class="off-variation" class:flash={offFlash}>
+        <span class="label">When <b>off</b>, serve</span>
+        <span class="colored-select">
+          <span class="swatch" style="background: {colors[draft.offVariation]}"></span>
+          <select bind:value={draft.offVariation} title="What the flag serves when it is off">
+            {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
+          </select>
+        </span>
+        <span class="muted small">to everyone, whatever the targeting{#if !draft.on} (the flag is off now){/if}</span>
+      </div>
     </section>
     {/key}
   </div>

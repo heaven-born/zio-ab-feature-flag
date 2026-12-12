@@ -187,8 +187,28 @@ fallbacks. If the server cannot be reached at startup, the check runs when it co
 
 ### In the UI
 
-- **Try it**: the flag editor evaluates the flag as you edit it, saved or not, for a context you type in. It shows the
-  variation and the reason.
+A feature's page has tabs, each at its own address (`#/{project}/{env}/feature/{name}/{tab}`). Save, Discard and the
+On/Off switch are in the header, for all the tabs; a tab with unsaved changes has a dot, and a yellow `!` next to Save
+says the flag has some.
+
+- **Targeting**: individual targets, the rules and the default rule, in the order they are evaluated. A rule's id in
+  the address (`?rule=…`) scrolls to it.
+- **Variations**: the variations, the fallback in the code (by value for a boolean or an enum, by index otherwise),
+  and the off variation: what everyone gets while the flag is off.
+- **Experiments**: the experiments of the feature, by rule when a rule links here.
+- **Context**: the attributes rules can use, as the code publishes them.
+- **History**: not implemented yet.
+- **Settings**:
+  - **About**: a description, tags and links (a ticket, a design, docs). Shared by all the environments of the project
+    and saved on their own, not with the flag. The feature list shows the tags (click one to filter by it), and its
+    search matches the name, the tags and the description.
+  - **Lifecycle**: not implemented yet (temporary or permanent, a removal date, stale flags).
+  - **Variation colors**: how the variations are marked on the page and in experiments. No two share a color.
+  - **Danger zone**: deleting the flag or the feature.
+
+- **Try it**: a panel opened from the header, beside any tab. It evaluates the flag as you edit it, saved or not, for
+  a context you type in, and shows the variation and the reason. The context is kept in the browser per project, by
+  attribute: another feature with the same attributes starts from it.
 - **Removed features**: a feature that `featuresPublish --prune` no longer has is marked "not in code". It keeps its
   flag until you delete it.
 
@@ -235,7 +255,8 @@ Features, flags, segments and metadata belong to a project in an environment, un
 | `POST …/metadata` | Publishes `{features, mode: "fail" \| "override", prune}` → `{created, updated, unchanged, removed, problems}`. 409 in fail mode for a feature described otherwise |
 | `GET /api/sdk/flags?project=...&environment=...` | Server-Sent Events. An `event: flags` with `{flags, segments}` of the project in the environment, sent on connect and after every change. A heartbeat comment every 15 s |
 | `GET …/features` | The features, each with its flag and the problems of a flag the current metadata no longer fits |
-| `GET …/features/{name}` | One feature |
+| `GET …/features/{name}` | One feature, with its settings (description, tags, links) |
+| `PUT …/features/{name}/settings` | `{description, tags, links: [{title, url}]}`: what people say of a feature, for all the environments of the project |
 | `POST …/features/{name}/check-rule` | `{rule}` → `{errors}`. Used for live rule checks in the UI |
 | `POST …/features/{name}/evaluate` | `{flag, context}` → `{variation, value, reason, ruleIndex, inExperiment}`: a preview |
 | `PUT …/flags/{name}` | Saves a flag after checking it with `FlagChecker`. Invalid flags get a 400 with `{errors}` |

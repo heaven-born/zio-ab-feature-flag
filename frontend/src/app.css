@@ -221,15 +221,13 @@ table.features tr.removed td { opacity: 0.55; }
 td.name { font-weight: 600; }
 
 .boolean-variations { display: flex; gap: 8px; }
-.bool { font-family: ui-monospace, monospace; font-size: 13px; padding: 4px 12px; border-radius: 12px; font-weight: 600; }
-.bool.false { background: #f1f3f5; color: #495057; }
-.bool.true { background: var(--ok-soft); color: var(--ok); }
+/* A boolean or enum variation: neutral, its color is its swatch */
+.bool { font-family: ui-monospace, monospace; font-size: 13px; padding: 4px 12px; border-radius: 12px; font-weight: 600; background: #f1f3f5; color: #343a40; }
 .fields .badge.key { margin-left: 8px; font-family: system-ui, sans-serif; font-size: 11px; vertical-align: 1px; }
 
 .radio { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .radio.disabled { opacity: 0.45; cursor: default; }
 .rule.bare { margin: 0; }
-.bool.enum { background: var(--accent-soft); color: var(--accent); }
 h2 .heading-select { font: inherit; padding: 2px 6px; margin-left: 2px; vertical-align: baseline; }
 h2.who-gets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 h2.who-gets .everyone { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font-size: 14px; font-weight: 500; }
@@ -364,8 +362,17 @@ input::placeholder, textarea::placeholder { color: #adb5bd; opacity: 1; }
 .tag-chip { padding: 1px 8px; font-size: 11px; line-height: 16px; border-radius: 10px; border: 1px solid var(--line); background: #f1f3f5; color: var(--muted); cursor: pointer; }
 .tag-chip:hover { border-color: var(--accent); color: var(--accent); }
 .tag-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.off-serve { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.off-serve select { height: 26px; padding: 0 6px; }
 .unsaved-mark { display: inline-block; width: 18px; height: 18px; border-radius: 50%; background: #fab005; color: white; font-weight: 700; font-size: 12px; line-height: 18px; text-align: center; }
 .save-wrap { position: relative; display: inline-flex; }
 .save-wrap .unsaved-mark { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 6px; }
+.off-variation { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.edit-link { margin-left: 4px; color: var(--muted); text-decoration: none; }
+.edit-link:hover { color: var(--accent); }
+/* A block one was sent to: blinks twice */
+.flash { animation: flash 0.8s ease-in-out 2; border-radius: var(--radius); }
+@keyframes flash { 50% { background: var(--accent-soft); box-shadow: 0 0 0 6px var(--accent-soft); } }
+.count-badge { display: inline-block; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; vertical-align: 2px; }
+.targets-short { display: inline-flex; flex-wrap: wrap; gap: 14px; margin-left: 12px; font-size: 13px; font-weight: 400; vertical-align: 1px; }
+.target-short { display: inline-flex; align-items: center; gap: 6px; }
+.target-short .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+details[open] .targets-short { display: none; }
