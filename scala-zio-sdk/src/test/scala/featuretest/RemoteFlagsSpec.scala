@@ -1,6 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
-import org.bvakulenko.zio.abff.{EvaluationReason, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, FlagSnapshot, Serve}
+import org.bvakulenko.zio.abff.{ErrorKind, FlagState, EvaluationReason, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, FlagSnapshot, Serve}
 import org.bvakulenko.zio.abff.{EnvironmentName, FeatureName, ProjectName}
 import org.bvakulenko.zio.abff.remote.{CachedFlags, FlagCache, NoFlags, RemoteConfig, RemoteFlags, WithoutFlags}
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
@@ -53,9 +53,9 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
         otherEnv  <- betaFor(cacheWith(Map((ProjectName("visitors"), EnvironmentName("development")) -> cached)))
         noCache   <- betaFor(FlagCache.none)
       yield assertTrue(
-        fromCache.value && fromCache.reason == EvaluationReason.RuleMatch(0),
-        !otherEnv.value && otherEnv.reason.isInstanceOf[EvaluationReason.Error],
-        !noCache.value
+        fromCache.value && fromCache.reason == EvaluationReason.RuleMatch(0) && fromCache.flags == FlagState.Cached,
+        !otherEnv.value && otherEnv.reason == EvaluationReason.Error(ErrorKind.NotReady),
+        !noCache.value && noCache.flags == FlagState.NotReady
       )
     },
     test("without flags nor a cache, FailStart (the default) does not start; the cache lets it") {

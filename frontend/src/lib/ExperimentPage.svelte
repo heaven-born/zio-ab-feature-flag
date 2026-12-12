@@ -7,6 +7,11 @@
   import { changeText, date, defaultAudience, differences, ruleLabel, shortDate, snapshotOf } from './experiments.js'
   import StartExperimentDialog from './StartExperimentDialog.svelte'
   import ResultsTable from './ResultsTable.svelte'
+  import { isGlobal, metricLabel } from './metricScope.js'
+  import ScopeNote from './ScopeNote.svelte'
+  import MetricName from './MetricName.svelte'
+  import MetricPicker from './MetricPicker.svelte'
+  import SearchSelect from './SearchSelect.svelte'
   import SampleSize from './SampleSize.svelte'
   import StopExperimentDialog from './StopExperimentDialog.svelte'
 
@@ -167,6 +172,8 @@
     return before ? differences(before.snapshot, i.snapshot, type, `the key (${i.snapshot.unitKind})`) : []
   }
   const changed = $derived(run ? changesOf(run) : [])
+  /** Whether the metric of that name is global (a blue globe before its name). */
+  const globalName = (name) => isGlobal(metrics.find((m) => m.metric === name))
 
   function edit() {
     editing = {
@@ -226,20 +233,26 @@
       {#if editError}<div class="alert error">{editError}</div>{/if}
       <label class="field">Name <input bind:value={editing.name} /></label>
       <label class="field">Hypothesis <textarea rows="2" bind:value={editing.hypothesis}></textarea></label>
-      <label class="field">
+      <div class="field">
         Primary metric
-        <select bind:value={editing.primary}>
-          {#each metrics as m (m.metric)}<option value={m.metric}>{m.metric} ({m.unitKind}, {m.value})</option>{/each}
-        </select>
-      </label>
+        <SearchSelect items={metrics} value={editing.primary} onchange={(v) => (editing.primary = v)} key={(m) => m.metric} text={(m) => m.metric}
+          invalid={!!(last?.snapshot?.unitKind && metrics.find((m) => m.metric === editing.primary)?.unitKind !== last.snapshot.unitKind)}>
+          {#snippet row(m)}
+            <span class="metric-option" class:misfit={last?.snapshot?.unitKind && m.unitKind !== last.snapshot.unitKind}>
+              <MetricName name={m.metric} global={isGlobal(m)} /> <span class="muted small">{m.unitKind}, {m.value}</span>
+            </span>
+          {/snippet}
+        </SearchSelect>
+      </div>
+      <ScopeNote metric={metrics.find((m) => m.metric === editing.primary)} {project} {env} />
       {#if metrics.length > 1}
         <div class="field">
           Secondary metrics
-          {#each metrics.filter((m) => m.metric !== editing.primary) as m (m.metric)}
-            <label class="check-label"><input type="checkbox" bind:group={editing.secondary} value={m.metric} /> {m.metric}</label>
-          {/each}
+          <MetricPicker {metrics} value={editing.secondary.filter((m) => m !== editing.primary)} onchange={(v) => (editing.secondary = v)}
+            exclude={[editing.primary]} unit={last?.snapshot?.unitKind ?? null} {project} {env} />
         </div>
       {/if}
+
       {#if experiment.status === 'running'}
         <label class="field">
           Control
@@ -294,7 +307,7 @@
     <h2>Results</h2>
     {#each guardrails as g}
       <div class="alert warn small">
-        ⚠ <b>{g.metric}</b> {g.sure ? 'is worse' : 'is probably worse'} with
+        ⚠ <b><MetricName name={g.metric} global={globalName(g.metric)} /></b> {g.sure ? 'is worse' : 'is probably worse'} with
         <VariationTag variations={snapshot?.variations ?? []} index={g.variation} {type} /> than with
         <VariationTag variations={snapshot?.variations ?? []} index={g.control} {type} />:
         {g.lift > 0 ? '+' : ''}{(g.lift * 100).toFixed(1)}% (p {g.pValue < 0.001 ? '< 0.001' : `= ${g.pValue.toFixed(3)}`}){g.lower ? ', and lower is better' : ''}.
@@ -304,9 +317,9 @@
     {/each}
 
     {#if primary && snapshot}
-      <h3 class="metric-title">{primary} <span class="muted small">primary</span></h3>
+      <h3 class="metric-title"><MetricName name={primary} global={globalName(primary)} /> <span class="muted small">primary</span></h3>
       {#if metricResults[primary]?.error}<div class="alert error">{metricResults[primary].error}</div>
-      {:else if primaryResults}<ResultsTable results={primaryResults} variations={snapshot.variations} {type} />
+      {:else if primaryResults}<ResultsTable results={primaryResults} variations={snapshot.variations} {type} {project} {env} />
         <SampleSize results={primaryResults} startedAt={run.startedAt} stoppedAt={run.stoppedAt ?? null} />
       {:else}<p class="muted">Loading…</p>{/if}
     {/if}
@@ -322,12 +335,12 @@
             {#if sum.note}
               <!-- Nothing to unfold -->
               <tr>
-                <td><span class="fold"></span> {name}</td><td colspan="3" class="muted">{sum.note}</td>
+                <td><span class="fold"></span> <MetricName {name} global={globalName(name)} /></td><td colspan="3" class="muted">{sum.note}</td>
               </tr>
             {:else}
               {#each sum.rows as v, k (v.variation)}
                 <tr class="clickable {v.verdict}" onclick={() => (openMetrics[name] = !openMetrics[name])}>
-                  {#if k === 0}<td rowspan={sum.rows.length}><span class="fold">{openMetrics[name] ? '▾' : '▸'}</span> {name}{#if sum.lower}<span
+                  {#if k === 0}<td rowspan={sum.rows.length}><span class="fold">{openMetrics[name] ? '▾' : '▸'}</span> <MetricName {name} global={globalName(name)} />{#if sum.lower}<span
                     class="muted small"> · lower is better</span>{/if}</td>{/if}
                   <td><VariationTag variations={snapshot.variations} index={v.variation} {type} /></td>
                   <td>{#if v.lift == null}<span class="muted">—</span>{:else}<b>{signed(v.lift)}</b>{#if v.liftLow != null}
@@ -338,7 +351,7 @@
               {/each}
             {/if}
             {#if openMetrics[name] && !sum.note}
-              <tr class="unfolded"><td colspan="4"><ResultsTable results={metricResults[name]} variations={snapshot.variations} {type} /></td></tr>
+              <tr class="unfolded"><td colspan="4"><ResultsTable results={metricResults[name]} variations={snapshot.variations} {type} {project} {env} /></td></tr>
             {/if}
           {/each}
         </tbody>
@@ -351,11 +364,11 @@
         <label>Look at another metric
           <select bind:value={extra}>
             <option value="">—</option>
-            {#each metrics.filter((m) => !experiment.metrics.includes(m.metric)) as m (m.metric)}<option value={m.metric}>{m.metric}</option>{/each}
+            {#each metrics.filter((m) => !experiment.metrics.includes(m.metric)) as m (m.metric)}<option value={m.metric}>{metricLabel(m)}</option>{/each}
           </select>
         </label>
         {#if extra && extraResults?.error}<div class="alert error">{extraResults.error}</div>
-        {:else if extra && extraResults}<ResultsTable results={extraResults} variations={snapshot.variations} {type} />{/if}
+        {:else if extra && extraResults}<ResultsTable results={extraResults} variations={snapshot.variations} {type} {project} {env} />{/if}
       </div>
     {/if}
   </section>

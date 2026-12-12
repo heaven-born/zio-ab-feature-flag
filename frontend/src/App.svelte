@@ -1,9 +1,10 @@
 <script>
   import { onMount } from 'svelte'
-  import { api, experimentsHash, featureHash, listHash, metricsHash, parseHash, segmentsHash, subscribe } from './lib/api.js'
+  import { api, organizationHash, experimentsHash, metricsHash, featureHash, listHash, parseHash, segmentsHash, subscribe } from './lib/api.js'
   import FeatureList from './lib/FeatureList.svelte'
   import FlagEditor from './lib/FlagEditor.svelte'
   import SegmentList from './lib/SegmentList.svelte'
+  import OrganizationPage from './lib/OrganizationPage.svelte'
   import MetricList from './lib/MetricList.svelte'
   import ExperimentList from './lib/ExperimentList.svelte'
   import ExperimentPage from './lib/ExperimentPage.svelte'
@@ -66,6 +67,7 @@
   function listOf(project, env) {
     if (route.page === 'segments') return segmentsHash(project, env)
     if (route.page === 'metrics') return metricsHash(project, env)
+    if (route.page === 'organization') return organizationHash(project, env, route.section)
     if (route.page === 'experiments' || route.page === 'experiment') return experimentsHash(project, env)
     return listHash(project, env)
   }
@@ -112,6 +114,8 @@
 <header class="topbar">
   <a class="brand" href={project && env ? listHash(project, env) : '#/'}>Feature flags</a>
   <div class="switches">
+    <a class="org-link" class:active={route.page === 'organization'} href={organizationHash(project ?? '', env ?? '')}
+      title="What every project and environment shares: the kinds of context, the global metrics">⚙ Organization</a>
     <label class="switch-field">
       <span>Project</span>
       <select value={project ?? ''} onchange={(e) => switchProject(e.currentTarget.value)}
@@ -141,6 +145,8 @@
     <div class="alert error">{loadError}</div>
   {:else if !loaded || !project || !env}
     <p class="muted">Loading…</p>
+  {:else if route.page === 'organization'}
+    <OrganizationPage {project} {env} section={route.section} />
   {:else if !projects.includes(project)}
     <div class="alert error">There is no project '{project}'. Pick one at the top.</div>
   {:else if !environments.includes(env)}

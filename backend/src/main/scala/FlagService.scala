@@ -123,6 +123,57 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
       _ <- changes.publish(change)
     yield ()
 
+  /** The kinds of context of the organization, with where each is used; kinds in use but not defined (published
+    * before kinds were) are listed too, to be defined. */
+  def kinds: Task[List[KindView]] =
+    for
+      defined <- repository.kinds
+      uses <- repository.kindUses
+    yield
+      val known = defined.map(_.name).toSet
+      defined.map(k => KindView(k.name, defined = true, Some(k.keyScope), k.description, uses.getOrElse(k.name, Nil))) ++
+        uses.keys.toList.filterNot(known).sorted.map(name => KindView(name, defined = false, None, "", uses(name)))
+
+  /** The names of the kinds defined. */
+  def kindNames: Task[Set[String]] = repository.kinds.map(_.map(_.name).toSet)
+
+  private val KindName = "[A-Za-z_][A-Za-z0-9_]*".r
+
+  /** Creates a kind, or edits its description: its key scope cannot change once created (what its keys join with
+    * depends on it). */
+  def saveKind(name: String, edit: KindEdit): IO[ApiError | Throwable, List[KindView]] =
+    for
+      _ <- ZIO.unless(KindName.matches(name))(ZIO.fail(ApiError.Invalid(List(s"'$name' is not a valid kind: a name as ContextKind has it (letters, digits, '_')"))))
+      _ <- ZIO.unless(KeyScope.all.contains(edit.keyScope))(ZIO.fail(ApiError.Invalid(List(s"The key scope is global or project, not '${edit.keyScope}'"))))
+      existing <- repository.kinds.map(_.find(_.name == name))
+      _ <- ZIO.foreachDiscard(existing.filter(_.keyScope != edit.keyScope))(k =>
+             ZIO.fail(ApiError.Invalid(List(s"The key scope of '$name' is ${k.keyScope}: it is fixed once the kind is created")))
+           )
+      _ <- repository.saveKind(ContextKindEntry(name, edit.keyScope, edit.description.trim))
+      _ <- ZIO.logInfo(s"Context kind $name ${if existing.isEmpty then "created" else "edited"}")
+      all <- kinds
+    yield all
+
+  /** Deletes a kind nothing uses. */
+  def deleteKind(name: String): IO[ApiError | Throwable, List[KindView]] =
+    for
+      uses <- repository.kindUses.map(_.getOrElse(name, Nil))
+      _ <- ZIO.when(uses.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
+             s"'$name' is in use, in ${uses.map(u => s"${u.project} (${u.environment})").mkString(", ")}: it cannot be deleted"
+           ))))
+      deleted <- repository.deleteKind(name)
+      _ <- ZIO.unless(deleted)(ZIO.fail(ApiError.NotFound(s"No kind '$name'")))
+      all <- kinds
+    yield all
+
+  /** Errors for the kinds `used` (by what) that are not defined. */
+  def undefinedKinds(used: List[(String, String)]): Task[List[String]] =
+    kindNames.map { known =>
+      used.filterNot((kind, _) => known(kind)).groupMap(_._1)(_._2).toList.sortBy(_._1).map { (kind, by) =>
+        s"Kind '$kind' (${by.distinct.mkString(", ")}) is not a context kind of the organization: define it in Organization → Contexts first"
+      }
+    }
+
   /** The features of the project in the environment, as published (those still in the code). */
   def metadata(project: ProjectName, environment: EnvironmentName): IO[ApiError | Throwable, List[FeatureDescription]] =
     existing(project, environment) *>
@@ -136,6 +187,8 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     for
       _ <- existing(project, environment)
       _ <- ZIO.when(duplicates.nonEmpty)(ZIO.fail(ApiError.Invalid(List(s"Several features named ${duplicates.mkString(", ")}"))))
+      unknown <- undefinedKinds(features.flatMap(f => f.fields.map(_.kind -> f.feature.value)))
+      _ <- ZIO.when(unknown.nonEmpty)(ZIO.fail(ApiError.Invalid(unknown)))
       stored <- repository.features(project, environment).map(_.map(f => f.description.feature -> f).toMap)
       (unchanged, toWrite) = features.partition(f => stored.get(f.feature).exists(s => s.description == f && s.removedAt.isEmpty))
       (updated, created) = toWrite.partition(f => stored.contains(f.feature))
@@ -257,6 +310,8 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
       _ <- ZIO.when(cleaned.name != name)(ZIO.fail(ApiError.Invalid(List(s"The segment is '${cleaned.name}', not '$name'"))))
       errors = Segment.check(cleaned)
       _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
+      unknown <- undefinedKinds(List(cleaned.kind -> s"segment ${cleaned.name}"))
+      _ <- ZIO.when(unknown.nonEmpty)(ZIO.fail(ApiError.Invalid(unknown)))
       before <- repository.segments(project, environment)
       after = before.filterNot(_.name == name) :+ cleaned
       flags <- repository.flags(project, environment)

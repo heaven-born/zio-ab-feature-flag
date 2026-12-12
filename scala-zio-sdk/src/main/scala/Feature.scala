@@ -70,8 +70,33 @@ trait JsonVariationTypes:
   given json[V](using JsonCodec[V]): VariationType[V] = VariationType.of(VariationTypeName.JsonType)
 
 /** What a feature served and why, as LaunchDarkly's variationDetail. `variant`: the key of the variation served
-  * (Variation.key, OpenFeature's variant); none when the fallback was served. */
-final case class EvaluationDetail[V](value: V, variant: Option[VariantKey], reason: EvaluationReason)
+  * (Variation.key, OpenFeature's variant); none when the fallback was served. `experiment`: for an evaluation in an
+  * experiment, the unit it exposed (what Analytics records). `flags`: where the flags it was evaluated with stood
+  * (up to date, from the cache, possibly out of date, none yet). */
+final case class EvaluationDetail[V](
+  value: V,
+  variant: Option[VariantKey],
+  reason: EvaluationReason,
+  experiment: Option[ExperimentUnit] = None,
+  flags: FlagState = FlagState.Live
+)
+
+/** Where the flags of a FlagStore stand, as of an evaluation. Next to the reason, not part of it: an evaluation with
+  * cached flags still matched a rule. (OpenFeature folds it into its reason: CACHED, STALE.) */
+enum FlagState:
+  /** Up to date: streamed from the flag server while connected to it, or set in code (FlagStoreLive, TestFlags). */
+  case Live
+  /** From the FlagCache: the app started without reaching the server, which may have other flags by now. */
+  case Cached
+  /** Received from the server, but the connection is lost: they may be out of date until it is back. */
+  case Stale
+  /** None yet: the server not reached and nothing cached (RemoteConfig.withoutFlags = ServeFallbacks). Every
+    * feature serves its fallback, with ErrorKind.NotReady. */
+  case NotReady
+
+/** The unit an evaluation in an experiment exposed to its variation: the experiment's rule (by id, or the
+  * fallthrough), and the kind and value (unhashed) of the field its rollout buckets by. */
+final case class ExperimentUnit(rule: RuleRef, unitKind: String, unitKey: String)
 
 enum EvaluationReason:
   /** The flag is off: its off variation. */
@@ -79,21 +104,45 @@ enum EvaluationReason:
   /** The context is listed in the flag's individual targets. */
   case TargetMatch
   /** The rule at this index (of the flag's rules) matched first; `ruleId` is its stable id. `inExperiment`: the rule
-    * serves a rollout marked as an experiment, so this evaluation belongs to the experiment's analytics. */
-  case RuleMatch(ruleIndex: Int, ruleId: Option[RuleId] = None, inExperiment: Boolean = false)
-  /** No rule matched: what the fallthrough serves. `inExperiment` as in RuleMatch. */
-  case Fallthrough(inExperiment: Boolean = false)
+    * serves a rollout marked as an experiment, so this evaluation belongs to the experiment's analytics. `split`: the
+    * rule serves a rollout of several variations, so the bucket of the context picked the one served
+    * (OpenFeature's SPLIT), not the rule alone. `keyMissing`: in such a rollout, the context had no value (null or
+    * empty) in the field it buckets by, so it fell into the first bucket, whoever it is: every context without one gets
+    * that variation (OpenFeature's TARGETING_KEY_MISSING; here the variation is still served). */
+  case RuleMatch(
+    ruleIndex: Int,
+    ruleId: Option[RuleId] = None,
+    inExperiment: Boolean = false,
+    split: Boolean = false,
+    keyMissing: Boolean = false
+  )
+  /** No rule matched: what the fallthrough serves. `inExperiment`, `split` and `keyMissing` as in RuleMatch. */
+  case Fallthrough(inExperiment: Boolean = false, split: Boolean = false, keyMissing: Boolean = false)
   /** The flag could not be evaluated: the fallback of the feature. */
   case Error(kind: ErrorKind)
 
   /** The evaluation belongs to an experiment: its rule (or the fallthrough) serves a rollout marked as one. */
   def experiment: Boolean = this match
-    case RuleMatch(_, _, in) => in
-    case Fallthrough(in)  => in
-    case _                => false
+    case RuleMatch(_, _, in, _, _) => in
+    case Fallthrough(in, _, _)     => in
+    case _                         => false
+
+  /** The bucket of the context picked the variation: a rollout of several variations served it. */
+  def isSplit: Boolean = this match
+    case RuleMatch(_, _, _, s, _) => s
+    case Fallthrough(_, s, _)     => s
+    case _                        => false
+
+  /** A rollout of several variations served the first bucket for want of a value to bucket by (`keyMissing`). */
+  def isKeyMissing: Boolean = this match
+    case RuleMatch(_, _, _, _, m) => m
+    case Fallthrough(_, _, m)     => m
+    case _                        => false
 
 enum ErrorKind:
   /** No flag config for the feature (not created on the server yet, or not loaded). */
   case FlagNotFound
+  /** No flags yet (FlagState.NotReady): the server not reached and nothing cached. OpenFeature's PROVIDER_NOT_READY. */
+  case NotReady
   /** Evaluation threw, e.g. an attribute getter (an Attribute) failed. */
   case Exception(message: String)

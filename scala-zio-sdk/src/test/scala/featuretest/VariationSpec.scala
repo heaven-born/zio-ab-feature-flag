@@ -7,7 +7,8 @@ import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
 import ShopFixtures.*
 
-import org.bvakulenko.zio.abff.{EvaluationHook, FeatureServiceLive, HookContext}
+import org.bvakulenko.zio.abff.{EvaluationHook, ExperimentUnit, FeatureServiceLive, HookContext, MetricDescription, RuleId, RuleRef}
+import org.bvakulenko.zio.abff.analytics.Analytics
 import org.bvakulenko.zio.abff.flag.FlagStoreLive
 
 import zio.{Ref, UIO, ZIO, ZLayer}
@@ -390,6 +391,27 @@ object VariationSpec extends ZIOSpecDefault:
           )
         )
       },
+      test("an evaluation in an experiment reports its unit, which the Analytics hook records as an exposure") {
+        val schemas = FeatureSchemas[OfferFeatures, RequestContext]
+        val rule = FlagRule("age >= 18", split(0, 100000).copy(experiment = true)).copy(id = Some(RuleId("r1")))
+        val layout = schemas.compileFlag(layoutRollout(split(100000, 0), rule)).toOption.get
+        for
+          exposures <- Ref.make(Vector.empty[String])
+          recorder = new Analytics:
+                       def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String) =
+                         exposures.update(_ :+ s"$feature ${rule.value} ${variant.value} $unitKind $unitKey")
+                       def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]) = ZIO.unit
+                       def publishMetrics(metrics: List[MetricDescription]) = ZIO.unit
+          offers = FeatureServiceLive[OfferFeatures, RequestContext](schemas, FlagStoreLive(Map(layout)), hooks = List(Analytics.hook(recorder)))
+          adult <- offers(OfferFeatures.Layout).variationDetail(adult)
+          teen  <- offers(OfferFeatures.Layout).variationDetail(teen) // the fallthrough: not an experiment
+          sent  <- exposures.get
+        yield assertTrue(
+          adult.experiment == Some(ExperimentUnit(RuleRef.Rule(RuleId("r1")), "account", "a-1")),
+          teen.experiment.isEmpty,
+          sent == Vector("Layout r1 1 account a-1")
+        )
+      },
       test("a flag that does not fit its feature is rejected with every problem") {
         val schemas = FeatureSchemas[OfferFeatures, RequestContext]
         assertTrue(
@@ -414,9 +436,22 @@ object VariationSpec extends ZIOSpecDefault:
           second <- ZIO.foreach(accounts)(offers(OfferFeatures.Layout).variation(_))
           // Only account.id counts: other attributes do not move a context
           moved <- ZIO.foreach(accounts)(a => offers(OfferFeatures.Layout).variation(a.copy(age = 60)))
+          detail <- offers(OfferFeatures.Layout).variationDetail(accounts.head)
+          // A rollout giving everything to one variation picks nothing: not a split
+          single <- offerService(layoutRollout(split(0, 100000))).apply(OfferFeatures.Layout).variationDetail(accounts.head)
+          // No id to bucket by: the first bucket, marked
+          noKey  <- offers(OfferFeatures.Layout).variationDetail(Account("", "DE", 30))
+          nullKey <- offers(OfferFeatures.Layout).variationDetail(Account(null, "DE", 30))
         yield
           val grid = first.count(_ == "grid")
-          assertTrue(first == second, first == moved, grid > 6700, grid < 7300)
+          assertTrue(
+            first == second, first == moved, grid > 6700, grid < 7300,
+            detail.reason == EvaluationReason.Fallthrough(split = true),
+            single.reason == EvaluationReason.Fallthrough(split = false),
+            noKey.value == "list" && noKey.reason == EvaluationReason.Fallthrough(split = true, keyMissing = true),
+            nullKey.reason.isKeyMissing,
+            !detail.reason.isKeyMissing
+          )
       },
       test("raising a weight only moves contexts into its variation; a seed reshuffles them") {
         val accounts = (1 to 2000).map(i => Account(s"user-$i", "DE", 30))

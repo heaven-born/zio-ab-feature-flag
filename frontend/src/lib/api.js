@@ -41,6 +41,11 @@ export const api = {
   environments: () => request('GET', '/environments'),
   createEnvironment: (name) => request('POST', '/environments', { name }),
   projects: () => request('GET', '/projects'),
+  /** The kinds of context of the organization (defined, and in use but not defined), with where they are used. */
+  kinds: () => request('GET', '/kinds'),
+  /** Creates a kind, or edits its description: { keyScope: 'project' | 'global', description }. */
+  saveKind: (name, kind) => request('PUT', `/kinds/${e(name)}`, kind),
+  deleteKind: (name) => request('DELETE', `/kinds/${e(name)}`),
   createProject: (name) => request('POST', '/projects', { name }),
   features: (project, env) => request('GET', `${scope(project, env)}/features`).then(features),
   feature: (project, env, name) => request('GET', `${scope(project, env)}/features/${e(name)}`).then(feature),
@@ -67,11 +72,25 @@ export const api = {
   saveSegment: (project, env, segment, newIteration = false) =>
     request('PUT', `${scope(project, env)}/segments/${e(segment.name)}${newIteration ? '?newIteration=true' : ''}`, segment),
   deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`),
-  /** The metrics SDKs published, with their events of the last 7 days. */
+  /** The metrics of a project: its local ones, then the global ones (`scope`: 'local' or 'global'; `sources`: whose
+    * events count), with where they were published (and their events of the last 7 days). */
   metrics: (project, env) => request('GET', `${scope(project, env)}/metrics`),
-  /** Which way a metric improves: 'higher' or 'lower'. */
-  setMetricBetter: (project, env, metric, better) =>
+  /** Defines a local metric of the project: { unitKind, value, better }. */
+  saveLocalMetric: (project, env, name, definition) => request('PUT', `${scope(project, env)}/metrics/${e(name)}`, definition),
+  setLocalMetricBetter: (project, env, metric, better) =>
     request('PUT', `${scope(project, env)}/metrics/${e(metric)}/better`, { better }),
+  deleteLocalMetric: (project, env, name) => request('DELETE', `${scope(project, env)}/metrics/${e(name)}`),
+  /** The global metrics of the organization. */
+  globalMetrics: () => request('GET', '/metrics'),
+  /** Defines or edits a global metric: { unitKind, value, better, sources }. */
+  saveGlobalMetric: (name, definition) => request('PUT', `/metrics/${e(name)}`, definition),
+  setGlobalMetricBetter: (metric, better) => request('PUT', `/metrics/${e(metric)}/better`, { better }),
+  /** Makes the local metrics of that name one global metric, their projects its sources. */
+  promoteMetric: (name) => request('POST', `/metrics/${e(name)}/promote`),
+  deleteGlobalMetric: (name) => request('DELETE', `/metrics/${e(name)}`),
+  /** { strictMetrics }: publications may only name defined metrics. */
+  organizationSettings: () => request('GET', '/organization/settings'),
+  saveOrganizationSettings: (settings) => request('PUT', '/organization/settings', settings),
   /** Experiments: all of them, or a feature's. */
   experiments: (project, env, feature) =>
     request('GET', `${scope(project, env)}/experiments${feature ? `?feature=${e(feature)}` : ''}`).then(experiments),
@@ -106,6 +125,8 @@ export const api = {
 export const listHash = (project, env) => `#/${e(project)}/${e(env)}`
 export const segmentsHash = (project, env) => `#/${e(project)}/${e(env)}/segments`
 export const metricsHash = (project, env) => `#/${e(project)}/${e(env)}/metrics`
+/** The organization's page (what every project shares), opened from a project and environment to go back to. */
+export const organizationHash = (project, env, section = 'contexts') => `#/${e(project)}/${e(env)}/organization/${e(section)}`
 /** A flag's page, on its `tab` (targeting by default); with `rule` (a rule's id, or 'fallthrough'), on that rule. */
 export const featureHash = (project, env, feature, rule = null, tab = null) =>
   `#/${e(project)}/${e(env)}/feature/${e(feature)}${tab && tab !== 'targeting' ? `/${e(tab)}` : ''}${rule ? `?rule=${e(rule)}` : ''}`
@@ -125,6 +146,7 @@ export function parseHash(hash) {
   const query = Object.fromEntries(new URLSearchParams(search))
   const [project = null, env = null] = parts
   if ((parts.length === 4 || parts.length === 5) && parts[2] === 'feature') return { project, env, name: parts[3], tab: parts[4] ?? 'targeting', query }
+  if ((parts.length === 3 || parts.length === 4) && parts[2] === 'organization') return { project, env, page: 'organization', section: parts[3] ?? 'contexts', query }
   if (parts.length === 4 && parts[2] === 'experiments') return { project, env, page: 'experiment', id: parts[3], query }
   if (parts.length === 3 && ['segments', 'metrics', 'experiments'].includes(parts[2])) return { project, env, page: parts[2], query }
   return { project, env }

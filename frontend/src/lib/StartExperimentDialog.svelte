@@ -1,7 +1,14 @@
 <script>
-  import JsonEye from './JsonEye.svelte'
   import { api } from './api.js'
-  import { keyField, variationLabel, formatValue } from './flag.js'
+  import { isGlobal } from './metricScope.js'
+  import ScopeNote from './ScopeNote.svelte'
+  import MetricName from './MetricName.svelte'
+  import MetricPicker from './MetricPicker.svelte'
+  import SearchSelect from './SearchSelect.svelte'
+  import ClickHint from './ClickHint.svelte'
+  import JsonEye from './JsonEye.svelte'
+  import { getContext } from 'svelte'
+  import { keyField, variationColor, variationLabel } from './flag.js'
   import { changeText, differences, ruleLabel, shortDate, snapshotOf, splitLabel } from './experiments.js'
 
   /** Starts an experiment on the saved rollout of a rule (its id, or 'fallthrough') of a flag: a new one, or a stopped
@@ -11,6 +18,7 @@
   let { project, env, feature, rule, label, config, fields, metrics, type, onstarted, last = null } = $props()
 
   let dialog
+  const colors = getContext('colors')
   let again = $state(null) // the stopped experiment run again
   let form = $state({ name: '', hypothesis: '', primary: '', secondary: [], control: '0', reshuffle: false })
   let error = $state(null)
@@ -28,7 +36,8 @@
     form = {
       name: label, // the rule's name (or Rule N, Default rule): the feature shows next to it anyway
       hypothesis: '',
-      primary: metrics[0]?.metric ?? '',
+      // A metric measured on the experiment's units: one on another kind would never join
+      primary: (metrics.find((m) => !unitOf() || m.unitKind === unitOf()) ?? null)?.metric ?? '',
       secondary: [],
       control: String(experiment ? lastOf(experiment).snapshot.control : saved?.control ?? 0),
       reshuffle: !!experiment
@@ -44,7 +53,10 @@
 
   // Its unit: the kind of the field it buckets by. The metrics that judge it must be measured on that kind, or
   // exposures and metric events never join.
-  const unit = $derived(saved?.bucketBy ? saved.bucketBy.split('.')[0] : key?.kind ?? null)
+  const unitOf = () => (saved?.bucketBy ? saved.bucketBy.split('.')[0] : key?.kind ?? null)
+  const unit = $derived(unitOf())
+  const fitting = $derived(metrics.filter((m) => !unit || m.unitKind === unit))
+  const others = $derived(metrics.filter((m) => unit && m.unitKind !== unit))
   const judged = $derived(again ? again.metrics : [form.primary, ...form.secondary.filter((m) => m !== form.primary)].filter(Boolean))
   const metricOf = (name) => metrics.find((m) => m.metric === name)
   const misfits = $derived(judged.filter((m) => metricOf(m) && unit && metricOf(m).unitKind !== unit))
@@ -77,7 +89,7 @@
     <h2>Run "{again.name}" again</h2>
     <p class="muted small">
       Last ran {shortDate(lastOf(again).startedAt)} – {shortDate(lastOf(again).stoppedAt)} (iteration {lastOf(again).number}).
-      {again.hypothesis || 'No hypothesis.'} Judged by {again.metrics.join(', ') || '—'}.
+      {again.hypothesis || 'No hypothesis.'} Judged by {#each again.metrics as name, i}{i > 0 ? ', ' : ''}<MetricName {name} global={isGlobal(metricOf(name))} />{:else}—{/each}.
       {#if last && again.id === last.id}
         <button class="link small" onclick={() => open(null)}>Start a different experiment instead</button>
       {/if}
@@ -93,20 +105,34 @@
       Hypothesis
       <textarea rows="2" placeholder="Grid sells more than list" bind:value={form.hypothesis}></textarea>
     </label>
-    <label class="field">
+    <div class="field">
       Primary metric
-      <select bind:value={form.primary}>
-        {#each metrics as m (m.metric)}<option value={m.metric}>{m.metric} ({m.unitKind}, {m.value})</option>{/each}
-      </select>
-    </label>
-    {#if metrics.length > 1}
-      <fieldset>
-        <legend>Secondary metrics</legend>
-        {#each metrics.filter((m) => m.metric !== form.primary) as m (m.metric)}
-          <label class="check-label"><input type="checkbox" bind:group={form.secondary} value={m.metric} /> {m.metric}</label>
-        {/each}
-      </fieldset>
+      <SearchSelect items={[...fitting, ...others]} value={form.primary} onchange={(v) => (form.primary = v)}
+        key={(m) => m.metric} text={(m) => m.metric} invalid={primaryMisfit}
+        groups={others.length ? (m) => (m.unitKind === unit ? `Measured on ${unit}` : `Other units than ${unit}: no results`) : null}
+        placeholder={`— pick a metric of ${unit ?? 'its units'} —`}>
+        {#snippet row(m)}
+          <span class="metric-option" class:misfit={unit && m.unitKind !== unit}>
+            <MetricName name={m.metric} global={isGlobal(m)} /> <span class="muted small">{m.unitKind}, {m.value}</span>
+          </span>
+        {/snippet}
+      </SearchSelect>
+    </div>
+    {#if primaryMisfit}
+      <p class="field-error flush">
+        {form.primary} is measured on {metricOf(form.primary).unitKind}, but the experiment splits {unit} units: it would never
+        join. Pick a metric of {unit}, or change Bucket by in the rollout and save.
+      </p>
     {/if}
+    <ScopeNote metric={metricOf(form.primary)} {project} {env} />
+    {#if metrics.length > 1}
+      <div class="field">
+        <span>Secondary metrics <span class="muted small" title="Guardrails: the page warns when a variation makes one worse">· guardrails</span></span>
+        <MetricPicker {metrics} value={form.secondary.filter((m) => m !== form.primary)} onchange={(v) => (form.secondary = v)}
+          exclude={[form.primary]} {unit} {project} {env} />
+      </div>
+    {/if}
+
   {/if}
   {#if rule === 'fallthrough'}
     <div class="alert warn small">
@@ -133,26 +159,33 @@
       <div class="small muted">As the rule is saved; it stays so until the experiment stops.</div>
     </div>
     {/if}
-    <label class="field">
-      Control
-      <span class="with-eye"><select bind:value={form.control} title={type === 'string' ? formatValue(planned.variations[Number(form.control)]) : 'The variation the others are compared with: what was served before'}>
-        {#each served as v}<option value={String(v)}>{variationLabel(planned.variations, v, type)}</option>{/each}
-      </select>
-      {#if type === 'json'}<JsonEye value={planned.variations[Number(form.control)]} />{/if}</span>
-    </label>
-    {#if misfits.length > 0}
+    <div class="field">
+      <span>Control <span class="muted small" title="The variation the others are compared with: what was served before">· the baseline</span></span>
+      <span class="with-eye">
+        <SearchSelect items={served} value={form.control} onchange={(v) => (form.control = v)} key={(v) => String(v)}
+          text={(v) => variationLabel(planned.variations, Number(v), type)}>
+          {#snippet row(v)}
+            <span class="variation-name"><span class="swatch" style="background: {colors?.of(Number(v)) ?? variationColor(Number(v))}"></span>{variationLabel(planned.variations, Number(v), type)}</span>
+          {/snippet}
+        </SearchSelect>
+        {#if type === 'json'}<JsonEye value={planned.variations[Number(form.control)]} />{/if}
+      </span>
+    </div>
+    {#if misfits.length > 0 && (again || !primaryMisfit)}
       <div class="alert {primaryMisfit ? 'error' : 'warn'}">
         The experiment splits <b>{unit}</b> units, but {misfits.map((m) => `${m} is measured on ${metricOf(m).unitKind}`).join(', ')}:
-        {primaryMisfit ? 'its primary metric would never join. Pick another metric, or change Bucket by in the rollout and save.' : 'those metrics will show no results.'}
+        {primaryMisfit ? 'its primary metric would never join. Change Bucket by in the rollout and save, or start a different experiment.' : 'those metrics will show no results (marked red above).'}
       </div>
     {/if}
-    <label class="check-label" title="A new random seed: every unit lands in a new bucket">
-      <input type="checkbox" bind:checked={form.reshuffle} />
-      Reshuffle units
-      <span class="muted small">
-        {again ? '— recommended: units would otherwise get what they saw last time' : '— units get new variations, not the ones the rollout gave them so far'}
-      </span>
-    </label>
+    <div class="check-row">
+      <label class="check-label"><input type="checkbox" bind:checked={form.reshuffle} /> Reshuffle units</label>
+      <ClickHint round>
+        <span>A new random seed: every unit lands in a new bucket.</span>
+        <span class="muted">{again
+          ? 'Recommended: units would otherwise get what they saw last time.'
+          : 'Units get new variations, not the ones the rollout gave them so far.'}</span>
+      </ClickHint>
+    </div>
   {:else}
     <div class="alert warn">The rule serves no percentage rollout now: give it one and save, then start.</div>
   {/if}

@@ -7,6 +7,10 @@ import predicate.CompiledPredicate
 /** What a rule or the fallthrough serves, compiled: a variation index, and whether the evaluation is in an experiment. */
 sealed trait CompiledServe:
   def serve(context: AnyRef): (Int, Boolean)
+  /** A rollout with a share for several variations: the bucket of the context picks the one served. */
+  def split: Boolean = false
+  /** A rollout that finds no value to bucket the context by (null or empty): it serves the first bucket. */
+  def keyMissing(context: AnyRef): Boolean = false
   /** For an experiment: the unit the context is (the kind and value of the field it buckets by), for its exposure.
     * None when not an experiment, or the context has no value there. */
   def experimentUnit(context: AnyRef): Option[(String, String)] = None
@@ -27,6 +31,15 @@ object CompiledServe:
     experiment: Boolean,
     unitKind: String = ""
   ) extends CompiledServe:
+    override val split: Boolean =
+      cumulativeWeights.indices.count(i => cumulativeWeights(i) > (if i == 0 then 0 else cumulativeWeights(i - 1))) > 1
+
+    override def keyMissing(context: AnyRef): Boolean =
+      context.asInstanceOf[ContextValues].valueAt(fieldIndex) match
+        case null                   => true
+        case s: String if s.isEmpty => true
+        case _                      => false
+
     override def experimentUnit(context: AnyRef): Option[(String, String)] =
       if !experiment then None
       else
@@ -70,8 +83,8 @@ final case class CompiledFlag(
 
   /** What served an evaluation that reported this reason, if a rule or the fallthrough did. */
   def servedBy(reason: EvaluationReason): Option[CompiledServe] = reason match
-    case EvaluationReason.RuleMatch(index, _, _) => Some(rules(index)._2)
-    case EvaluationReason.Fallthrough(_)      => Some(fallthrough)
+    case EvaluationReason.RuleMatch(index, _, _, _, _) => Some(rules(index)._2)
+    case EvaluationReason.Fallthrough(_, _, _)         => Some(fallthrough)
     case _                                    => None
 
   /** The variation index and why. The context is only created when the flag is on. */
@@ -85,7 +98,10 @@ final case class CompiledFlag(
       rules.indexWhere(_._1.test(target)) match
         case -1 =>
           val (variation, inExperiment) = fallthrough.serve(target)
-          variation -> EvaluationReason.Fallthrough(inExperiment)
+          val split = fallthrough.split
+          variation -> EvaluationReason.Fallthrough(inExperiment, split, split && fallthrough.keyMissing(target))
         case index =>
-          val (variation, inExperiment) = rules(index)._2.serve(target)
-          variation -> EvaluationReason.RuleMatch(index, ruleIds.lift(index).flatten, inExperiment)
+          val served = rules(index)._2
+          val (variation, inExperiment) = served.serve(target)
+          val split = served.split
+          variation -> EvaluationReason.RuleMatch(index, ruleIds.lift(index).flatten, inExperiment, split, split && served.keyMissing(target))

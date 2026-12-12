@@ -162,6 +162,56 @@ final class FlagRepository(db: Db):
   def deleteSegment(project: ProjectName, environment: EnvironmentName, name: String): Task[Boolean] =
     db.transaction(c => delete(c, "delete from segments where project = ? and environment = ? and name = ?", project.value, environment.value, name))
 
+  /** The kinds of context of the organization. */
+  def kinds: Task[List[ContextKindEntry]] =
+    db.transaction(c =>
+      rows(c.prepareStatement("select name, key_scope, description from context_kinds order by name"))(r =>
+        ContextKindEntry(r.getString(1), r.getString(2), r.getString(3))
+      )
+    )
+
+  /** Creates or edits a kind; its key scope is only written when it is created. */
+  def saveKind(kind: ContextKindEntry): Task[Unit] =
+    db.transaction { c =>
+      val statement = c.prepareStatement(
+        """insert into context_kinds (name, key_scope, description) values (?, ?, ?)
+          |on conflict (name) do update set description = excluded.description""".stripMargin
+      )
+      statement.setString(1, kind.name)
+      statement.setString(2, kind.keyScope)
+      statement.setString(3, kind.description)
+      statement.executeUpdate()
+    }
+
+  def deleteKind(name: String): Task[Boolean] =
+    db.transaction(c => delete(c, "delete from context_kinds where name = ?", name))
+
+  /** Where every kind is used, by kind: published features (not removed), metrics and segments, per project and
+    * environment. */
+  def kindUses: Task[Map[String, List[KindUse]]] =
+    db.transaction { c =>
+      def counts(sql: String) = rows(c.prepareStatement(sql))(r => (r.getString(1), r.getString(2), r.getString(3)) -> r.getInt(4)).toMap
+      val features = counts(
+        """select x ->> 'kind', f.project, f.environment, count(distinct f.name)::int
+          |from features f, jsonb_array_elements(f.description -> 'fields') x
+          |where f.removed_at is null group by 1, 2, 3""".stripMargin
+      )
+      val metrics = counts(
+        """select coalesce(l.unit_kind, g.unit_kind), p.project, p.environment, count(*)::int
+          |from metric_publications p
+          |left join project_metrics l on l.project = p.project and l.name = p.name
+          |left join metrics g on g.name = p.name
+          |where coalesce(l.unit_kind, g.unit_kind) is not null group by 1, 2, 3""".stripMargin
+      )
+      val segments = counts("select segment ->> 'kind', project, environment, count(*)::int from segments group by 1, 2, 3")
+      (features.keySet ++ metrics.keySet ++ segments.keySet).toList.sorted
+        .map { key =>
+          val (kind, project, environment) = key
+          kind -> KindUse(project, environment, features.getOrElse(key, 0), metrics.getOrElse(key, 0), segments.getOrElse(key, 0))
+        }
+        .groupMap(_._1)(_._2)
+    }
+
   private def names(table: String): Task[List[String]] =
     db.transaction(c => rows(c.prepareStatement(s"select name from $table order by position, name"))(_.getString(1)))
 

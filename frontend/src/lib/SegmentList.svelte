@@ -1,13 +1,15 @@
 <script>
-  import { api } from './api.js'
+  import { api, organizationHash } from './api.js'
 
   /** The segments of an environment: named groups of contexts of one kind, by key, used by rules as `segment "name"`. */
   let { project, env, changes } = $props()
 
   let segments = $state(null)
-  let kinds = $state([]) // kinds with a key attribute, from the features of the environment
+  let kinds = $state([]) // the kinds of context defined (Contexts), with a key attribute here first
   let error = $state(null)
-  let editing = $state(null) // { name, kind, description, text, isNew, errors }
+  let editing = $state(null) // { name, kind, description, text, isNew, errors }, shown in a popup
+  let dialog
+  let busy = $state(false)
 
   $effect(() => {
     changes
@@ -16,9 +18,12 @@
 
   async function load() {
     try {
-      const [all, features] = await Promise.all([api.segments(project, env), api.features(project, env)])
+      const [all, features, defined] = await Promise.all([api.segments(project, env), api.features(project, env), api.kinds()])
       segments = all
-      kinds = [...new Set(features.flatMap((f) => f.description.fields.filter((x) => x.key).map((x) => x.kind)))].sort()
+      // A segment lists keys: kinds with a key attribute in the features here are what rules can use it on
+      const keyed = new Set(features.flatMap((f) => f.description.fields.filter((x) => x.key).map((x) => x.kind)))
+      kinds = defined.filter((k) => k.defined).map((k) => ({ name: k.name, keyed: keyed.has(k.name) }))
+        .sort((a, b) => Number(b.keyed) - Number(a.keyed) || a.name.localeCompare(b.name))
       error = null
     } catch (e) {
       error = e.message
@@ -30,10 +35,14 @@
   function edit(segment) {
     editing = segment
       ? { ...segment, text: segment.values.join('\n'), isNew: false, errors: [] }
-      : { name: '', kind: kinds[0] ?? '', description: '', text: '', isNew: true, errors: [] }
+      : { name: '', kind: kinds[0]?.name ?? '', description: '', text: '', isNew: true, errors: [] }
+    dialog.showModal()
   }
 
+  const close = () => dialog.close() // its close event clears `editing`
+
   async function save() {
+    busy = true
     const segment = { name: editing.name.trim(), kind: editing.kind.trim(), description: editing.description, values: values(editing.text) }
     try {
       try {
@@ -46,9 +55,11 @@
         if (!confirm(question)) return
         segments = await api.saveSegment(project, env, segment, true)
       }
-      editing = null
+      close()
     } catch (e) {
-      editing.errors = e.errors
+      editing.errors = e.errors ?? [e.message]
+    } finally {
+      busy = false
     }
   }
 
@@ -56,7 +67,7 @@
     if (!confirm(`Delete segment ${segment.name} in ${env}?`)) return
     try {
       await api.deleteSegment(project, env, segment.name)
-      editing = null
+      close()
       await load()
     } catch (e) {
       if (editing) editing.errors = e.errors
@@ -68,7 +79,7 @@
 <div class="page-head">
   <h1>Segments <span class="muted env-title">of {project} in {env}</span></h1>
   <div class="spacer"></div>
-  <button class="primary" onclick={() => edit(null)} disabled={editing?.isNew}>+ New segment</button>
+  <button class="primary" onclick={() => edit(null)}>+ New segment</button>
 </div>
 <p class="muted">
   Named groups of contexts of one kind, by their key: beta testers, staff. A rule uses one as <code>segment "name"</code>;
@@ -77,45 +88,50 @@
 
 {#if error}<div class="alert error">{error}</div>{/if}
 
-{#if editing}
-  <section class="card segment-editor">
-    <h2>{editing.isNew ? 'New segment' : editing.name}</h2>
+<!-- Adding and editing a segment: a popup over the list (Esc or Cancel closes it, nothing saved) -->
+<dialog bind:this={dialog} class="modal segment-dialog" onclose={() => (editing = null)}>
+  {#if editing}
+    <h2>{editing.isNew ? 'New segment' : `Segment ${editing.name}`}</h2>
     {#if editing.errors.length}
       <div class="alert error"><ul>{#each editing.errors as e}<li>{e}</li>{/each}</ul></div>
     {/if}
     <div class="form-grid">
       {#if editing.isNew}
-        <label>Name <input bind:value={editing.name} placeholder="beta-testers" /></label>
+        <!-- svelte-ignore a11y_autofocus -->
+        <label>Name <input bind:value={editing.name} placeholder="beta-testers" autofocus /></label>
       {/if}
-      <label>
+      <label title="The kind of context it groups: its keys are those of the key attribute of that kind">
         Kind
-        <input bind:value={editing.kind} list="segment-kinds" placeholder="customer" />
-        <datalist id="segment-kinds">{#each kinds as kind}<option value={kind}></option>{/each}</datalist>
+        <select bind:value={editing.kind}>
+          {#if !kinds.some((k) => k.name === editing.kind)}<option value={editing.kind}>{editing.kind || '— choose a kind —'}</option>{/if}
+          {#each kinds as kind}<option value={kind.name}>{kind.name}{kind.keyed ? '' : ' (no key attribute here)'}</option>{/each}
+        </select>
+        {#if kinds.length === 0}<span class="small">No kinds defined yet: <a href={organizationHash(project, env)}>define them in Organization → Contexts</a></span>{/if}
       </label>
       <label class="wide">Description <input bind:value={editing.description} placeholder="what this group is" /></label>
       <label class="wide">
         Keys ({values(editing.text).length})
-        <textarea class="mono" rows="6" bind:value={editing.text} placeholder="one per line, or separated by commas"></textarea>
+        <textarea class="mono" rows="8" bind:value={editing.text} placeholder="one per line, or separated by commas"></textarea>
       </label>
     </div>
-    <div class="row">
-      <button class="primary" onclick={save}>Save</button>
-      <button onclick={() => (editing = null)}>Cancel</button>
-      {#if !editing.isNew}<div class="spacer"></div><button class="danger" onclick={() => remove(editing)}>Delete</button>{/if}
+    <div class="modal-actions">
+      {#if !editing.isNew}<button class="danger" onclick={() => remove(editing)}>Delete</button><div class="spacer"></div>{/if}
+      <button onclick={close}>Cancel</button>
+      <button class="primary" disabled={busy} onclick={save}>{editing.isNew ? 'Create' : 'Save'}</button>
     </div>
-  </section>
-{/if}
+  {/if}
+</dialog>
 
 {#if segments === null && !error}
   <p class="muted">Loading…</p>
-{:else if segments && segments.length === 0 && !editing}
+{:else if segments && segments.length === 0}
   <div class="empty"><h2>No segments of {project} in {env} yet</h2><p>Create one to reuse a group of contexts in rules.</p></div>
 {:else if segments}
   <table class="features">
     <thead><tr><th>Segment</th><th>Kind</th><th>Keys</th><th>Description</th></tr></thead>
     <tbody>
       {#each segments as segment (segment.name)}
-        <tr onclick={() => edit(segment)}>
+        <tr onclick={() => edit(segment)} title="Edit {segment.name}">
           <td class="name">{segment.name}</td>
           <td><span class="tag">{segment.kind}</span></td>
           <td class="muted">{segment.values.length} · {segment.values.slice(0, 4).join(', ')}{segment.values.length > 4 ? '…' : ''}</td>

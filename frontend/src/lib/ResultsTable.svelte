@@ -1,9 +1,11 @@
 <script>
   import VariationTag from './VariationTag.svelte'
+  import ScopeNote from './ScopeNote.svelte'
 
   /** The results of an iteration of an experiment (IterationResults): per unit kind, each variation against the
-    * control. `variations`: the variation values the iteration tested. */
-  let { results, variations, type } = $props()
+    * control. `variations`: the variation values the iteration tested.
+    * `project`, `env`: of the experiment, to say which events of the metric count. */
+  let { results, variations, type, project = null, env = null } = $props()
 
   const conversion = $derived(results.metric.value === 'conversion')
 
@@ -30,6 +32,9 @@
   }
 </script>
 
+{#if project && env}
+  <ScopeNote metric={{ ...results.metric, scope: results.scope, sources: results.projects }} {project} {env} />
+{/if}
 {#each results.results as group (group.unitKind)}
   <p class="muted small">
     {group.units.toLocaleString()} {group.unitKind} units

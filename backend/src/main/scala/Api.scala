@@ -65,6 +65,38 @@ object Api:
     Method.POST / "api" / "environments" -> handler { (request: Request) =>
       respond(body[NewName](request).flatMap(e => flags(_.createEnvironment(e.name))))
     },
+    Method.GET / "api" / "kinds" -> handler { (_: Request) =>
+      respond(flags(_.kinds))
+    },
+    Method.PUT / "api" / "kinds" / string("name") -> handler { (name: String, request: Request) =>
+      respond(body[KindEdit](request).flatMap(edit => flags(_.saveKind(name, edit))))
+    },
+    Method.DELETE / "api" / "kinds" / string("name") -> handler { (name: String, _: Request) =>
+      respond(flags(_.deleteKind(name)))
+    },
+    // Global metrics (of the organization): listed, defined or edited (better, sources), made global from local
+    // ones of that name, deleted
+    Method.GET / "api" / "metrics" -> handler { (_: Request) =>
+      respond(analytics(_.globalMetrics))
+    },
+    Method.PUT / "api" / "metrics" / string("name") -> handler { (name: String, request: Request) =>
+      respond(body[GlobalMetricDefinition](request).flatMap(d => analytics(_.defineGlobal(name, d))))
+    },
+    Method.PUT / "api" / "metrics" / string("name") / "better" -> handler { (name: String, request: Request) =>
+      respond(body[MetricBetterBody](request).flatMap(b => analytics(_.setGlobalBetter(name, b.better))))
+    },
+    Method.POST / "api" / "metrics" / string("name") / "promote" -> handler { (name: String, _: Request) =>
+      respond(analytics(_.promote(name)))
+    },
+    Method.DELETE / "api" / "metrics" / string("name") -> handler { (name: String, _: Request) =>
+      respond(analytics(_.deleteGlobal(name)))
+    },
+    Method.GET / "api" / "organization" / "settings" -> handler { (_: Request) =>
+      respond(analytics(_.settings))
+    },
+    Method.PUT / "api" / "organization" / "settings" -> handler { (request: Request) =>
+      respond(body[OrganizationSettings](request).flatMap(s => analytics(_.saveSettings(s))))
+    },
     Method.GET / "api" / "projects" -> handler { (_: Request) =>
       respond(flags(_.projects))
     },
@@ -131,8 +163,18 @@ object Api:
     Method.POST / scope / "metadata" -> handler { (p: String, e: String, request: Request) =>
       respond(scoped(p, e).zip(body[Publication](request)).flatMap((project, env, publication) => flags(_.publish(project, env, publication))))
     },
+    // The metrics of a project: its local ones and the global ones; a local one defined, its better set, deleted
     Method.GET / scope / "metrics" -> handler { (p: String, e: String, _: Request) =>
-      respond(scoped(p, e).flatMap((project, env) => analytics(_.metrics(project, env))))
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.projectMetrics(project, env))))
+    },
+    Method.PUT / scope / "metrics" / string("name") -> handler { (p: String, e: String, name: String, request: Request) =>
+      respond(scoped(p, e).zip(body[LocalMetricDefinition](request)).flatMap((project, env, d) => analytics(_.defineLocal(project, env, name, d))))
+    },
+    Method.PUT / scope / "metrics" / string("name") / "better" -> handler { (p: String, e: String, name: String, request: Request) =>
+      respond(scoped(p, e).zip(body[MetricBetterBody](request)).flatMap((project, env, b) => analytics(_.setLocalBetter(project, env, name, b.better))))
+    },
+    Method.DELETE / scope / "metrics" / string("name") -> handler { (p: String, e: String, name: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.deleteLocal(project, env, name))))
     },
     Method.POST / scope / "metrics" -> handler { (p: String, e: String, request: Request) =>
       respond(
@@ -140,9 +182,6 @@ object Api:
           .flatMap((project, env, publication) => analytics(_.publishMetrics(project, env, publication)))
           .as(Errors(Nil))
       )
-    },
-    Method.PUT / scope / "metrics" / string("name") / "better" -> handler { (p: String, e: String, name: String, request: Request) =>
-      respond(scoped(p, e).zip(body[MetricBetterBody](request)).flatMap((project, env, b) => analytics(_.setBetter(project, env, name, b.better))))
     },
     Method.POST / scope / "events" -> handler { (p: String, e: String, request: Request) =>
       respond(scoped(p, e).zip(body[EventBatch](request)).flatMap((project, env, batch) => analytics(_.ingest(project, env, batch))).as(Errors(Nil)))

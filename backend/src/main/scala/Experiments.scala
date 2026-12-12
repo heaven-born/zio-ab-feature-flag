@@ -95,7 +95,12 @@ object ExperimentStop:
   given JsonCodec[ExperimentStop] = DeriveJsonCodec.gen
 
 /** `control`: of a running experiment, the variation the others are compared with (its rollout's control). */
-final case class ExperimentEdit(name: String, hypothesis: String = "", metrics: List[String] = Nil, control: Option[VariantKey] = None)
+final case class ExperimentEdit(
+  name: String,
+  hypothesis: String = "",
+  metrics: List[String] = Nil,
+  control: Option[VariantKey] = None
+)
 
 object ExperimentEdit:
   given JsonCodec[ExperimentEdit] = DeriveJsonCodec.gen

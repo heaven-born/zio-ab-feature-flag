@@ -120,18 +120,47 @@ The Variations tab shows each key next to its value. Variations from before keys
 | Combining | `and`, `or`, parentheses |
 
 A **segment** is a named group of contexts of one kind, listed by key. You create segments per project and environment
-on the UI's Segments page, and every flag of the project in that environment can use them. A segment that a flag still uses cannot be
-deleted.
+on the UI's Segments page (*+ New segment*, or a click on a segment, opens it in a popup), and every flag of the
+project in that environment can use them. A segment that a flag still uses cannot be deleted. Its kind is picked from
+the kinds of context defined in Organization → Contexts.
 
-Every rule has an `id`, given by the server when the rule is saved without one (a new rule, or a copy of another).
-It stays while the rule lives, wherever the rule moves, so an experiment's exposures stay with its rule: the SDK sends
-the rule id (or `fallthrough`), and the results show where that rule is now, or that it was deleted.
+### Kinds of context
 
-A rule may have a `description`, a name for people ("EU customers"), shown instead of "Rule 2".
+The kinds of context (`customer`, `account`…) are defined once for the whole organization, in the UI's
+**Organization** page (*⚙ Organization* in the top bar, next to the project; its *Contexts* tab), by the name the code gives them (`ContextKind[Customer, "customer"]`). The server only accepts what uses them:
+publishing features or metrics, or saving a segment, with a kind not defined there is refused (nothing defines a kind
+by publishing it). Each kind has a **key scope**, fixed once it is created:
 
-The editor warns about rules evaluation never gets to (`POST …/features/{name}/reach`): a rule whose conditions
-contradict each other, and a rule whose every context the rules above take first (`age >= 21` below `age >= 18`).
-It only says so when it can prove it; what it cannot decide (two regular expressions…) passes.
+- **per project**: each project has its own ids for it (a customer of one product); its keys join only within a project;
+- **global ids**: the same ids in every project (a user signed in everywhere); its keys can join across projects.
+
+SDKs send unit keys hashed from the kind and the key only (`sha256(kind|key)`, not the project), so the server never
+sees raw ids; a hash, not anonymity (predictable keys can be guessed). The key scope is applied by the server, when
+it computes the results of an experiment (see Metrics below).
+
+### Metrics
+
+A metric is **local** (a project's own) or **global** (the organization's):
+
+- A **local** metric belongs to a project: only the events that project sends count, in its experiments. Other
+  projects may have local metrics of the same name: they are independent. Listed on the project's **Metrics** page.
+- A **global** metric is shared: an experiment of any project can use it, and counts the events of its **sources**,
+  an explicit list of projects kept in **Organization → Global metrics**. A project not listed may not publish it,
+  so a new service never changes running experiments by itself (adding a source changes the results of the
+  experiments using the metric, for every iteration: the UI warns). It is measured on a kind with global ids
+  (Contexts). A global name is the organization's: no project may have a local metric of that name. Projects' Metrics
+  pages list the global metrics too, marked, read-only.
+- SDKs publish the metrics of the code when they start (`POST …/metrics` of their project and environment). A global
+  metric's name: the project must be a source, and the definition (unit kind, value type) match. A local metric of
+  the project: the definition must match. A new name becomes a local metric of the project, unless **Only defined
+  metrics** (strict, off by default) is on: then it is refused, to be defined first (a project's Metrics page, or
+  the API). A refused publication is refused whole.
+- **Make global** (on a project's Metrics page): the local metrics of that name, in every project, become one global
+  metric, their projects its sources. They must be defined alike, on a kind with global ids.
+- A metric's unit kind and value type are fixed once defined; which way it improves can change.
+- The pickers of an experiment's metrics, and every results table, say what counts ("Local to shop: counted from
+  shop's events only", "Global metric: counted from the events its sources send: billing + shop"), and warn when
+  none of those projects publishes the metric.
 
 ## Experiments
 
@@ -159,7 +188,7 @@ hypothesis, the metrics that judge it (the primary one first) and iterations.
   …"; starting an experiment on it warns that every rule added above changes it.
 - **Guardrails.** The secondary metrics of an experiment guard against harm: its page warns when a variation moves
   one the wrong way (worse at p < 0.05, probably worse at p < 0.1). Which way a metric improves is set on the Metrics
-  page (`PUT …/metrics/{name}/better`), not in the code: higher by default, lower for one that should fall
+  page (`PUT …/metrics/{name}/better`, or `PUT /api/metrics/{name}/better` for a global one), not in the code: higher by default, lower for one that should fall
   (returns, errors); publishing the metric again keeps it.
 - **Results** count each unit with the variation it saw first (intention-to-treat), whatever it saw after: units
   leaving the experiment, or seeing another variation, dilute the comparison but never skew it.
@@ -269,6 +298,15 @@ decides. The fallbacks in the code may be behind the flags (a feature on for eve
 cache. Wire it to a readiness probe, so an instance gets traffic only when it serves the flags. The live example serves it at
 `GET /health/ready` (200 or 503), next to `GET /health/live`, on `HEALTH_PORT` (9090 by default).
 
+Every `EvaluationDetail` says where the flags stood (`flags`, a `FlagState`): `Live` (streamed while connected, or set
+in code), `Cached` (from the FlagCache, the server not reached since the start), `Stale` (from the server, but the
+connection is lost) or `NotReady` (none yet: every feature serves its fallback, with `ErrorKind.NotReady`, while a
+flag missing on the server is `ErrorKind.FlagNotFound`). A hook can count evaluations by state, to alert when they
+run on cached or stale flags. Its reason also tells a rollout's pick from a fixed variation: `RuleMatch` and
+`Fallthrough` have `split` when a rollout of several variations served it (the bucket of the context chose), and
+`keyMissing` when the context had no value to bucket by (null or empty): it fell into the first bucket, as every
+context without one does (OpenFeature's TARGETING_KEY_MISSING; the variation is still served).
+
 ### In tests
 
 `TestFlags.layer` provides a `FlagStore` together with `TestFlags`. Use `TestFlags` to set typed values from code, with
@@ -290,7 +328,10 @@ your own pipeline. They are given to its layer, `FeatureServiceLive.layer[ShopFe
   hook reads them, the context's `attributes` by `kind.name` and its `targetingKey` (the single key attribute);
   `json(value)` gives a value as the server has it;
 - a hook cannot change the context or the result, and a hook that fails is logged and skipped: the evaluation
-  goes on.
+  goes on;
+- the exposures of experiments are recorded by a hook too: `Analytics.hook`, which `withAnalytics` puts first. An
+  evaluation in an experiment carries its unit in `EvaluationDetail.experiment` (the rule, and the kind and value
+  of the field its rollout buckets by), so any hook can send exposures elsewhere.
 
 ```scala
 val logged = EvaluationHook.onEvaluation((c, d) => ZIO.logInfo(s"${c.feature}: ${d.variant} (${d.reason})"))
@@ -307,6 +348,11 @@ Features, flags, segments and metadata belong to a project in an environment, un
 |---|---|
 | `GET /api/projects`, `POST /api/projects` | Lists the projects, or creates one from `{name}` |
 | `GET /api/environments`, `POST /api/environments` | Lists the environments, or creates one from `{name}` |
+| `GET /api/kinds`, `PUT /api/kinds/{name}`, `DELETE /api/kinds/{name}` | The kinds of context, with where they are used; creates one or edits its description from `{keyScope, description}` (`keyScope`: `project` or `global`, fixed once created); deletes one nothing uses |
+| `GET /api/metrics`, `PUT /api/metrics/{name}`, `PUT /api/metrics/{name}/better`, `DELETE /api/metrics/{name}` | The global metrics; defines or edits one from `{unitKind, value, better, sources}` (unit kind and value type fixed once defined); sets which way it improves; deletes one no experiment uses |
+| `POST /api/metrics/{name}/promote` | Makes the local metrics of that name one global metric, their projects its sources |
+| `GET …/metrics`, `PUT …/metrics/{name}`, `PUT …/metrics/{name}/better`, `DELETE …/metrics/{name}` | The metrics of a project (its local ones, then the global ones, with `scope` and `sources`); defines a local one from `{unitKind, value, better}`; sets which way it improves; deletes one no experiment of the project uses |
+| `GET /api/organization/settings`, `PUT /api/organization/settings` | `{strictMetrics}`: publications may only name defined metrics |
 | `GET …/metadata` | The project's feature descriptions in the environment (those still in the code) |
 | `POST …/metadata` | Publishes `{features, mode: "fail" \| "override", prune}` → `{created, updated, unchanged, removed, problems}`. 409 in fail mode for a feature described otherwise |
 | `GET /api/sdk/flags?project=...&environment=...` | Server-Sent Events. An `event: flags` with `{flags, segments}` of the project in the environment, sent on connect and after every change. A heartbeat comment every 15 s |

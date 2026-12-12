@@ -18,8 +18,10 @@ import java.util.concurrent.atomic.AtomicLong
   *  - events are sent in batches of at most `maxBatch`, every `flushInterval`, and when the layer is released;
   *  - at most `capacity` events wait: more are dropped (and counted), never slowing the app down;
   *  - an exposure of a unit to a variation is sent once per `exposureWindow` (evaluations repeat a lot);
-  *  - `hashUnitKeys`: unit keys are sent as a hash (salted with the project), so the server never sees the ids of
-  *    customers or accounts. The SDK of every service of a project hashes alike, so exposures and metrics still join. */
+  *  - `hashUnitKeys`: unit keys are sent as a hash of the kind and the key (not the project), so the server never
+  *    sees the ids of customers or accounts. Every service hashes alike, so exposures and metrics join, across
+  *    projects too for a kind with global ids (the server decides what joins by the kind's key scope). A hash, not
+  *    anonymity: predictable keys can be guessed back. */
 final case class AnalyticsConfig(
   project: ProjectName,
   environment: EnvironmentName,
@@ -92,6 +94,15 @@ object Analytics:
 
   val none: ULayer[Analytics] = ZLayer.succeed(disabled)
 
+  /** Records an exposure for every evaluation in an experiment that served a variation
+    * (EvaluationDetail.experiment): the hook FeatureServiceLive.withAnalytics adds. */
+  def hook(analytics: Analytics): EvaluationHook =
+    new EvaluationHook:
+      override def after(context: HookContext, detail: EvaluationDetail[?]): UIO[Unit] =
+        (detail.experiment, detail.variant) match
+          case (Some(e), Some(variant)) => analytics.exposure(context.feature, e.rule, variant, e.unitKind, e.unitKey)
+          case _                        => ZIO.unit
+
   /** Sends to the EventSink; what is waiting is sent when the layer is released. */
   def layer(config: AnalyticsConfig): URLayer[EventSink, Analytics] =
     ZLayer.scoped {
@@ -122,7 +133,7 @@ object Analytics:
     private def hashed(unitKind: String, unitKey: String): String =
       if !config.hashUnitKeys then unitKey
       else
-        val digest = MessageDigest.getInstance("SHA-256").digest(s"${config.project}|$unitKind|$unitKey".getBytes(StandardCharsets.UTF_8))
+        val digest = MessageDigest.getInstance("SHA-256").digest(s"$unitKind|$unitKey".getBytes(StandardCharsets.UTF_8))
         digest.iterator.take(16).map(b => f"${b & 0xff}%02x").mkString
 
     private def offer(event: Either[ExposureEvent, MetricEvent]): UIO[Unit] =

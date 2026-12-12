@@ -105,7 +105,7 @@ object RemoteFlags:
       for
         schemas <- ZIO.service[FeatureSchemas[F, C]]
         cache <- ZIO.service[FlagCache]
-        store = LiveFlagStore[F]()
+        store = LiveFlagStore[F](FlagState.NotReady)
         client <- ZIO.fromAutoCloseable(
                     ZIO.succeed(HttpClient.newBuilder().connectTimeout(config.connectTimeout).build())
                   )
@@ -200,6 +200,7 @@ object RemoteFlags:
         case Some(cached) =>
           val problems = store.update(schemas, cached.snapshot.flags, cached.snapshot.segments)
           ZIO.foreachDiscard(problems)(p => ZIO.logWarning(s"Cached flags: $p")) *>
+            ZIO.succeed(store.setState(FlagState.Cached)) *>
             ZIO.logInfo(s"Starting from the cached flags received at ${cached.receivedAt}").as(true)
       }
       .catchAllCause(cause => ZIO.logWarningCause("Cannot load the cached flags, going on without them", cause).as(false))
@@ -229,6 +230,8 @@ object RemoteFlags:
           _ <- (checkOnConnection(config, metadata, schemas, checked) *> session(config, client, schemas, store, cache, first, received)).catchAll(e =>
                  ZIO.logWarning(s"Flag server ${config.baseUrl}: ${e.getMessage}")
                )
+          // The connection is lost: flags from the server may now be out of date (cached ones stay cached)
+          _ <- ZIO.succeed(if store.state == FlagState.Live then store.setState(FlagState.Stale))
           ok <- received.get
           n <- if ok then failures.set(0).as(0) else failures.updateAndGet(_ + 1)
           delay = backoff(config, n)
@@ -262,6 +265,7 @@ object RemoteFlags:
                    for
                      snapshot <- ZIO.fromEither(data.fromJson[FlagSnapshot]).mapError(e => StreamLost(s"bad flags: $e"))
                      problems = store.update(schemas, snapshot.flags, snapshot.segments)
+                     _ <- ZIO.succeed(store.setState(FlagState.Live))
                      _ <- ZIO.foreachDiscard(problems)(ZIO.logWarning(_))
                      _ <- ZIO.logInfo(s"Flags updated: ${snapshot.flags.size} flags, ${snapshot.segments.size} segments")
                      _ <- received.set(true) *> first.succeed(())

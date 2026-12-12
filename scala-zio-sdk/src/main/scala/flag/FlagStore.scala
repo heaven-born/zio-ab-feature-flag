@@ -8,6 +8,8 @@ import zio.{Tag, ZIO, ZLayer}
 /** The compiled flags of the feature family F, by case index (FeatureCaseInfo.index). */
 trait FlagStore[F[_, _]]:
   def flag(featureIndex: Int): Option[CompiledFlag]
+  /** Where its flags stand now (EvaluationDetail.flags). */
+  def state: FlagState = FlagState.Live
 
 final case class FlagStoreLive[F[_, _]](byIndex: Map[Int, CompiledFlag]) extends FlagStore[F]:
   def flag(featureIndex: Int): Option[CompiledFlag] = byIndex.get(featureIndex)
