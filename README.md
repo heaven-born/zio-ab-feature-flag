@@ -147,8 +147,18 @@ hypothesis, the metrics that judge it (the primary one first) and iterations.
 - **Results** count each unit with the variation it saw first (intention-to-treat), whatever it saw after: units
   leaving the experiment, or seeing another variation, dilute the comparison but never skew it.
 - **Stop** it from the rule or from its page, picking a winner, which its rule can then serve instead of the rollout.
-- The **Experiments** tab lists them, running and stopped, with a search (name, feature, rule, hypothesis, metric);
-  an experiment's page shows its iterations and the results of each, by any metric.
+- The **Experiments** tab lists them, running and stopped, with a search (name, feature, rule, hypothesis, metric). A
+  feature's page has its own Experiments tab, where a rule's *experiments of this rule* link leads.
+- **An experiment's page** shows one iteration, the latest by default, the answer first:
+  - under the title: the feature and the rule (links to them), how long the iteration ran or has been running, and
+    the iteration picker (when there are several), which switches the whole page;
+  - **the verdict**, one line: the winner of a stopped experiment, else what the primary metric says: a variation
+    better or worse than the control (lift, 95% interval, p-value), no significant difference yet, or no exposures;
+  - **Results**: the guardrail warnings; the primary metric in full (units, shares against the rollout, conversion
+    or mean, lift, p-value, a sample ratio mismatch warning); the secondary metrics in short, a row per variation,
+    each unfolding to its full table; and any other metric of the project, on demand;
+  - **Setup**, folded: the hypothesis, the rule and its condition, the split, the control, the unit, the metrics, what
+    changed since the iteration before (shown in the folded line when it reassigns units) and when it stopped.
 
 ## Feature metadata
 

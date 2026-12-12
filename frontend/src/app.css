@@ -376,3 +376,18 @@ input::placeholder, textarea::placeholder { color: #adb5bd; opacity: 1; }
 .target-short { display: inline-flex; align-items: center; gap: 6px; }
 .target-short .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
 details[open] .targets-short { display: none; }
+/* An experiment's page: what and when under the title, the verdict, then the results */
+.experiment-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; font-size: 14px; }
+.iteration-select { height: 26px; padding: 0 24px 0 8px; font-size: 13px; }
+.verdict { padding: 10px 14px; margin-bottom: 12px; border-radius: var(--radius); border: 1px solid var(--line); background: white; font-size: 14px; }
+.verdict.win { background: var(--ok-soft); border-color: #b7e1c4; }
+.verdict.loss { background: #fff5f5; border-color: #ffc9c9; }
+.setup .experiment-meta { margin-top: 12px; }
+.metric-title { font-size: 14px; margin: 16px 0 4px; }
+.metric-title .muted { font-weight: 400; margin-left: 4px; }
+.metrics-summary tr.clickable { cursor: pointer; }
+.metrics-summary tr.clickable:hover td { background: #f8f9fa; }
+.metrics-summary .fold { color: var(--muted); font-size: 11px; display: inline-block; width: 12px; }
+.metrics-summary tr.unfolded > td { background: #fbfcfd; padding: 4px 12px 12px; }
+.other-metric { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.other-metric label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 8px; }

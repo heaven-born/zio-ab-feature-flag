@@ -3,7 +3,7 @@
   import { variationColors, variationLabel } from './flag.js'
   import VariationTag from './VariationTag.svelte'
   import { setContext } from 'svelte'
-  import { changeText, date, defaultAudience, differences, ruleLabel, snapshotOf } from './experiments.js'
+  import { changeText, date, defaultAudience, differences, ruleLabel, shortDate, snapshotOf } from './experiments.js'
   import StartExperimentDialog from './StartExperimentDialog.svelte'
   import ResultsTable from './ResultsTable.svelte'
   import StopExperimentDialog from './StopExperimentDialog.svelte'
@@ -16,9 +16,10 @@
   let type = $state(null)
   let error = $state(null)
   let iteration = $state(null) // its number; the last by default
-  let metric = $state('') // the primary one by default
-  let results = $state(null)
-  let resultsError = $state(null)
+  let metricResults = $state({}) // the experiment's metrics: their results for the iteration shown, by name
+  let extra = $state('') // another metric of the project, looked at on demand
+  let extraResults = $state(null)
+  let openMetrics = $state({}) // the secondary metrics unfolded to their full table
   let editing = $state(null) // the edit form, in a dialog
   let editDialog = $state()
   let editError = $state(null)
@@ -39,7 +40,6 @@
       metrics = all
       error = null
       if (iteration == null || !x.iterations.some((i) => i.number === iteration)) iteration = x.iterations[x.iterations.length - 1].number
-      if (!metric) metric = x.metrics[0] ?? all[0]?.metric ?? ''
       api.feature(project, env, x.feature).then((f) => {
         view = f
         type = f.description.variation.type
@@ -50,22 +50,24 @@
     }
   }
 
+  // The results of all the experiment's metrics for the iteration shown (an error is kept per metric)
   $effect(() => {
-    if (experiment && iteration != null && metric) loadResults(iteration, metric, changes)
+    if (experiment && iteration != null) loadAll(iteration, experiment.metrics, changes)
   })
-
-  // Guardrails: the secondary metrics, read for each iteration shown: a variation that moves one the wrong way
-  let guardrails = $state([])
-  $effect(() => {
-    if (experiment && iteration != null) loadGuardrails(iteration, experiment.metrics.slice(1), changes)
-  })
-
-  async function loadGuardrails(iteration, secondary) {
+  async function loadAll(iteration, names) {
     const all = await Promise.all(
-      secondary.map((m) => api.experimentResults(project, env, id, iteration, m).catch(() => null))
+      names.map((m) => api.experimentResults(project, env, id, iteration, m).catch((e) => ({ error: e.message })))
     )
-    guardrails = all.filter(Boolean).flatMap(guardrailWarnings)
+    metricResults = Object.fromEntries(names.map((m, k) => [m, all[k]]))
   }
+  $effect(() => {
+    if (!experiment || iteration == null || !extra) return void (extraResults = null)
+    api.experimentResults(project, env, id, iteration, extra, changes).then((r) => (extraResults = r), (e) => (extraResults = { error: e.message }))
+  })
+
+  const secondary = $derived(experiment?.metrics.slice(1) ?? [])
+  // Guardrails: a secondary metric that a variation moves the wrong way
+  const guardrails = $derived(secondary.map((m) => metricResults[m]).filter((r) => r && !r.error).flatMap(guardrailWarnings))
 
   /** The variations of a secondary metric's results that move it the wrong way: worse (p < 0.05), or probably worse
     * (p < 0.1: a guardrail does not wait for proof). */
@@ -80,14 +82,58 @@
     })
   }
 
-  async function loadResults(iteration, metric) {
-    try {
-      results = await api.experimentResults(project, env, id, iteration, metric)
-      resultsError = null
-    } catch (e) {
-      resultsError = e.message
-    }
+  const primary = $derived(experiment?.metrics[0] ?? null)
+  const primaryResults = $derived(primary && metricResults[primary] && !metricResults[primary].error ? metricResults[primary] : null)
+
+  /** A secondary metric in short: each variation against the control (lift, interval, p, better or worse), or why
+    * there is nothing to show. */
+  function summary(r) {
+    if (!r) return { note: 'Loading…' }
+    if (r.error) return { note: r.error }
+    const group = r.results.find((g) => g.sameUnit)
+    if (!group) return { note: `Measured on other units than the experiment splits` }
+    if (group.units === 0) return { note: 'No exposures yet' }
+    const lower = r.better === 'lower'
+    const rows = group.variations.filter((v) => !v.control).map((v) => ({
+      ...v,
+      verdict: v.pValue == null ? '' : v.pValue >= 0.05 ? 'flat' : (v.lift > 0) !== lower ? 'win' : 'loss'
+    }))
+    return { rows, lower }
   }
+
+  /** What the primary metric says, in one line: a variation better or worse than the control (p < 0.05), no
+    * difference yet, or why nothing can be said. */
+  const verdict = $derived.by(() => {
+    if (!experiment) return null
+    if (!primary) return { kind: 'none', text: 'No metric chosen: edit the experiment to pick one.' }
+    if (!primaryResults) return null
+    const group = primaryResults.results.find((g) => g.sameUnit)
+    if (!group) return { kind: 'none', text: `${primary} is measured on other units than the experiment splits.` }
+    if (group.units === 0) return { kind: 'none', text: 'No exposures yet.' }
+    const lower = primaryResults.better === 'lower'
+    const control = group.variations.find((v) => v.control)
+    const significant = group.variations.filter((v) => !v.control && v.pValue != null && v.lift != null && v.pValue < 0.05)
+    const better = significant.filter((v) => (v.lift > 0) !== lower).sort((a, b) => (lower ? a.lift - b.lift : b.lift - a.lift))
+    const worse = significant.filter((v) => (v.lift > 0) === lower)
+    const units = `${group.units.toLocaleString()} ${group.unitKind} units`
+    if (better.length) return { kind: 'win', variation: better[0], control: control?.variation, units }
+    if (worse.length) return { kind: 'loss', variation: worse[0], control: control?.variation, units }
+    return { kind: 'flat', text: `No significant difference on ${primary} yet`, units }
+  })
+  const signed = (x) => `${x > 0 ? '+' : ''}${(x * 100).toFixed(1)}%`
+  const pText = (p) => (p < 0.001 ? 'p < 0.001' : `p = ${p.toFixed(3)}`)
+
+  // How long the iteration shown ran, or runs
+  function span(from, to) {
+    const hours = Math.max(0, (to - from) / 3600000)
+    if (hours < 1) return 'less than an hour'
+    if (hours < 48) return `${Math.round(hours)} ${Math.round(hours) === 1 ? 'hour' : 'hours'}`
+    return `${Math.round(hours / 24)} days`
+  }
+  const duration = $derived(
+    run ? (run.stoppedAt ? `ran ${span(run.startedAt, run.stoppedAt)}, ${shortDate(run.startedAt)} – ${shortDate(run.stoppedAt)}`
+      : `running ${span(run.startedAt, Date.now())}, since ${shortDate(run.startedAt)}`) : ''
+  )
 
   const run = $derived(experiment?.iterations.find((i) => i.number === iteration))
   const snapshot = $derived(run?.snapshot)
@@ -206,29 +252,114 @@
   {/if}
   </dialog>
 
-  <dl class="experiment-meta">
-    <dt>Hypothesis</dt><dd>{experiment.hypothesis || '—'}</dd>
-    <dt>Feature</dt><dd><a href={featureHash(project, env, experiment.feature)}>{experiment.feature}</a></dd>
-    <dt>Metrics</dt><dd>{experiment.metrics.length ? `${experiment.metrics[0]} (primary)${experiment.metrics.slice(1).map((m) => `, ${m}`).join('')}` : '—'}</dd>
-    {#if experiment.winner != null}
-      <dt>Winner</dt><dd><b><VariationTag variations={last.snapshot.variations} index={experiment.winner} {type} /></b></dd>
-    {/if}
-  </dl>
-
-  <section class="card">
-    <div class="results-head">
-      <h2>Rule</h2>
-      <select bind:value={iteration} aria-label="Iteration">
+  <!-- What it is, how long it runs, which iteration is shown: the page shows one iteration -->
+  <div class="experiment-sub">
+    <a href={featureHash(project, env, experiment.feature)}>{experiment.feature}</a>
+    {#if snapshot}→ <a href={featureHash(project, env, experiment.feature, experiment.rule)} title="This rule in the flag">{ruleLabel(snapshot)}</a>{/if}
+    {#if duration}<span class="muted">· {duration}</span>{/if}
+    {#if experiment.iterations.length > 1}
+      <span class="muted">·</span>
+      <select class="iteration-select" bind:value={iteration} aria-label="Iteration">
         {#each [...experiment.iterations].reverse() as i (i.number)}
-          {@const diff = changesOf(i)}
-          <option value={i.number}>
-            #{i.number} · {date(i.startedAt)}{i.stoppedAt ? ` – ${date(i.stoppedAt)}` : ' – running'}{diff.length ? ` · ${diff.map((d) => d.what).join(', ')}` : ''}
-          </option>
+          <option value={i.number}>Iteration {i.number}{i.number === last.number ? ' (latest)' : ''} · {shortDate(i.startedAt)}{i.stoppedAt ? ` – ${shortDate(i.stoppedAt)}` : ' – running'}</option>
         {/each}
       </select>
+    {/if}
+  </div>
+
+  <!-- The answer first: the winner once stopped, else what the primary metric says -->
+  {#if experiment.winner != null}
+    <div class="verdict win">Winner: <b><VariationTag variations={last.snapshot.variations} index={experiment.winner} {type} /></b></div>
+  {:else if verdict}
+    <div class="verdict {verdict.kind}">
+      {#if verdict.kind === 'win' || verdict.kind === 'loss'}
+        <b><VariationTag variations={snapshot?.variations ?? []} index={verdict.variation.variation} {type} /></b>
+        {verdict.kind === 'win' ? 'is better' : 'is worse'} than
+        <VariationTag variations={snapshot?.variations ?? []} index={verdict.control} {type} /> on {primary}:
+        <b>{signed(verdict.variation.lift)}</b>{#if verdict.variation.liftLow != null} <span class="muted">[{signed(verdict.variation.liftLow)}, {signed(verdict.variation.liftHigh)}]</span>{/if},
+        {pText(verdict.variation.pValue)} <span class="muted">· {verdict.units}</span>
+      {:else}
+        {verdict.text}{#if verdict.units}{' '}<span class="muted">· {verdict.units}</span>{/if}
+      {/if}
     </div>
-    {#if snapshot}
+  {/if}
+
+  <section class="card results">
+    <h2>Results</h2>
+    {#each guardrails as g}
+      <div class="alert warn small">
+        ⚠ <b>{g.metric}</b> {g.sure ? 'is worse' : 'is probably worse'} with
+        <VariationTag variations={snapshot?.variations ?? []} index={g.variation} {type} /> than with
+        <VariationTag variations={snapshot?.variations ?? []} index={g.control} {type} />:
+        {g.lift > 0 ? '+' : ''}{(g.lift * 100).toFixed(1)}% (p {g.pValue < 0.001 ? '< 0.001' : `= ${g.pValue.toFixed(3)}`}){g.lower ? ', and lower is better' : ''}.
+        A secondary metric guards against harm: check it before rolling the variation out.
+        {#if !openMetrics[g.metric]}<button class="link small" onclick={() => (openMetrics[g.metric] = true)}>Show it</button>{/if}
+      </div>
+    {/each}
+
+    {#if primary && snapshot}
+      <h3 class="metric-title">{primary} <span class="muted small">primary</span></h3>
+      {#if metricResults[primary]?.error}<div class="alert error">{metricResults[primary].error}</div>
+      {:else if primaryResults}<ResultsTable results={primaryResults} variations={snapshot.variations} {type} />
+      {:else}<p class="muted">Loading…</p>{/if}
+    {/if}
+
+    <!-- The secondary metrics in short; a click unfolds one to its full table -->
+    {#if secondary.length && snapshot}
+      <h3 class="metric-title">Secondary metrics</h3>
+      <table class="results-table metrics-summary">
+        <thead><tr><th>Metric</th><th>Variation</th><th>Lift (95% interval)</th><th>p-value</th></tr></thead>
+        <tbody>
+          {#each secondary as name (name)}
+            {@const sum = summary(metricResults[name])}
+            {#if sum.note}
+              <!-- Nothing to unfold -->
+              <tr>
+                <td><span class="fold"></span> {name}</td><td colspan="3" class="muted">{sum.note}</td>
+              </tr>
+            {:else}
+              {#each sum.rows as v, k (v.variation)}
+                <tr class="clickable {v.verdict}" onclick={() => (openMetrics[name] = !openMetrics[name])}>
+                  {#if k === 0}<td rowspan={sum.rows.length}><span class="fold">{openMetrics[name] ? '▾' : '▸'}</span> {name}{#if sum.lower}<span
+                    class="muted small"> · lower is better</span>{/if}</td>{/if}
+                  <td><VariationTag variations={snapshot.variations} index={v.variation} {type} /></td>
+                  <td>{#if v.lift == null}<span class="muted">—</span>{:else}<b>{signed(v.lift)}</b>{#if v.liftLow != null}
+                    <span class="muted small">[{signed(v.liftLow)}, {signed(v.liftHigh)}]</span>{/if}{/if}</td>
+                  <td>{#if v.pValue == null}<span class="muted">—</span>{:else}{v.pValue < 0.001 ? '< 0.001' : v.pValue.toFixed(3)}
+                    {#if v.verdict === 'win'}<span class="badge win">better</span>{:else if v.verdict === 'loss'}<span class="badge loss">worse</span>{/if}{/if}</td>
+                </tr>
+              {/each}
+            {/if}
+            {#if openMetrics[name] && !sum.note}
+              <tr class="unfolded"><td colspan="4"><ResultsTable results={metricResults[name]} variations={snapshot.variations} {type} /></td></tr>
+            {/if}
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+
+    <!-- A metric the experiment does not track, looked at on demand -->
+    {#if snapshot && metrics.some((m) => !experiment.metrics.includes(m.metric))}
+      <div class="other-metric">
+        <label>Look at another metric
+          <select bind:value={extra}>
+            <option value="">—</option>
+            {#each metrics.filter((m) => !experiment.metrics.includes(m.metric)) as m (m.metric)}<option value={m.metric}>{m.metric}</option>{/each}
+          </select>
+        </label>
+        {#if extra && extraResults?.error}<div class="alert error">{extraResults.error}</div>
+        {:else if extra && extraResults}<ResultsTable results={extraResults} variations={snapshot.variations} {type} />{/if}
+      </div>
+    {/if}
+  </section>
+
+  <!-- What the iteration shown tested: reference, folded -->
+  {#if snapshot}
+    <details class="card foldable setup">
+      <summary><div><h2>Setup</h2>
+        <p class="muted">Rule, split, control, unit and metrics of iteration {run.number}{#if changed.some((d) => d.assigns)}{' '}<span class="changed">· {changed.filter((d) => d.assigns).map((d) => d.what).join(', ')} since iteration {run.number - 1}</span>{/if}</p></div></summary>
       <dl class="experiment-meta">
+        {#if experiment.hypothesis}<dt>Hypothesis</dt><dd>{experiment.hypothesis}</dd>{/if}
         <dt>Rule</dt>
         <dd>
           <a href={featureHash(project, env, experiment.feature, experiment.rule)} title="This rule in the flag">{ruleLabel(snapshot)}</a>
@@ -238,7 +369,8 @@
         </dd>
         <dt>Split</dt><dd>{#each snapshot.weights.filter((w) => w.weight > 0) as w, k}{k > 0 ? ' / ' : ''}<VariationTag variations={snapshot.variations} index={w.variation} {type} /> {w.weight / 1000}%{/each}</dd>
         <dt>Control</dt><dd><VariationTag variations={snapshot.variations} index={snapshot.control} {type} /></dd>
-        <dt>Unit</dt><dd>{snapshot.bucketBy ?? `the key (${snapshot.unitKind})`}{#if snapshot.seed != null} <span class="muted small">· seed {snapshot.seed}</span>{/if}</dd>
+        <dt>Unit</dt><dd title={snapshot.seed != null ? `seed ${snapshot.seed}` : undefined}>{snapshot.bucketBy ?? `the key (${snapshot.unitKind})`}</dd>
+        <dt>Metrics</dt><dd>{experiment.metrics.length ? `${experiment.metrics[0]} (primary)${experiment.metrics.slice(1).map((m) => `, ${m}`).join('')}` : '—'}</dd>
         {#if run.number > 1}
           <dt>Changes</dt>
           <dd>
@@ -254,32 +386,6 @@
           <dt>Stopped</dt><dd>{date(run.stoppedAt)}{run.stopReason !== 'stopped' ? ` · ${run.stopReason}` : ''}</dd>
         {/if}
       </dl>
-    {/if}
-  </section>
-
-  <section class="card results">
-    <div class="results-head">
-      <h2>Results</h2>
-      <label>
-        Metric
-        <select bind:value={metric}>
-          {#each metrics as m (m.metric)}
-            <option value={m.metric}>{m.metric}{experiment.metrics[0] === m.metric ? ' (primary)' : ''}</option>
-          {/each}
-        </select>
-      </label>
-    </div>
-    {#each guardrails as g}
-      <div class="alert warn small">
-        ⚠ <b>{g.metric}</b> {g.sure ? 'is worse' : 'is probably worse'} with
-        <VariationTag variations={snapshot?.variations ?? []} index={g.variation} {type} /> than with
-        <VariationTag variations={snapshot?.variations ?? []} index={g.control} {type} />:
-        {g.lift > 0 ? '+' : ''}{(g.lift * 100).toFixed(1)}% (p {g.pValue < 0.001 ? '< 0.001' : `= ${g.pValue.toFixed(3)}`}){g.lower ? ', and lower is better' : ''}.
-        A secondary metric guards against harm: check it before rolling the variation out.
-        {#if metric !== g.metric}<button class="link small" onclick={() => (metric = g.metric)}>Show it</button>{/if}
-      </div>
-    {/each}
-    {#if resultsError}<div class="alert error">{resultsError}</div>
-    {:else if results && snapshot}<ResultsTable {results} variations={snapshot.variations} {type} />{/if}
-  </section>
+    </details>
+  {/if}
 {/if}
