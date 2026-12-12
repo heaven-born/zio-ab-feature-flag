@@ -64,6 +64,25 @@ object RuleId:
   given Ordering[RuleId] = Ordering.String
   given CanEqual[RuleId, RuleId] = CanEqual.derived
 
+/** The stable key of a variation of a flag (Variation.key): what rules, targets, rollouts, experiments and their
+  * analytics name it by, whatever its position or value. Like OpenFeature's variant. Never reused for another
+  * variation of the flag: results stay with the variation they measured. */
+opaque type VariantKey = String
+
+object VariantKey:
+  private val Pattern = "[A-Za-z0-9_-]{1,64}".r
+  def parse(key: String): Either[String, VariantKey] =
+    Either.cond(Pattern.matches(key), key, s"'$key' is not a valid variation key: letters, digits, '_' and '-'")
+  def apply(key: String): VariantKey = Names.orThrow(parse(key))
+  /** A new random key. */
+  def random(): VariantKey = java.util.UUID.randomUUID().toString.take(8)
+  extension (key: VariantKey) def value: String = key
+  given JsonCodec[VariantKey] = JsonCodec.string.transformOrFail(parse, identity)
+  given JsonFieldEncoder[VariantKey] = JsonFieldEncoder.string
+  given JsonFieldDecoder[VariantKey] = JsonFieldDecoder.string.mapOrFail(parse)
+  given Ordering[VariantKey] = Ordering.String
+  given CanEqual[VariantKey, VariantKey] = CanEqual.derived
+
 /** What served an evaluation in an experiment: a rule, by its id, or the fallthrough. In JSON: the rule id, or
   * "fallthrough". */
 enum RuleRef derives CanEqual:

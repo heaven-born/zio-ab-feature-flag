@@ -69,8 +69,9 @@ object VariationType extends JsonVariationTypes:
 trait JsonVariationTypes:
   given json[V](using JsonCodec[V]): VariationType[V] = VariationType.of(VariationTypeName.JsonType)
 
-/** What a feature served and why, as LaunchDarkly's variationDetail. */
-final case class EvaluationDetail[V](value: V, variationIndex: Option[Int], reason: EvaluationReason)
+/** What a feature served and why, as LaunchDarkly's variationDetail. `variant`: the key of the variation served
+  * (Variation.key, OpenFeature's variant); none when the fallback was served. */
+final case class EvaluationDetail[V](value: V, variant: Option[VariantKey], reason: EvaluationReason)
 
 enum EvaluationReason:
   /** The flag is off: its off variation. */

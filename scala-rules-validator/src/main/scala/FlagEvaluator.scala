@@ -3,22 +3,22 @@ package org.bvakulenko.abff.rules
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.json.ast.Json
 
-/** What a flag serves for a context, and why. `reason`: Off, TargetMatch, RuleMatch (with ruleIndex, from 0) or
-  * Fallthrough. */
-final case class Evaluation(variation: Int, value: Json, reason: String, ruleIndex: Option[Int], inExperiment: Boolean)
+/** What a flag serves for a context, and why: the variation, by its index and its key, and its value. `reason`: Off,
+  * TargetMatch, RuleMatch (with ruleIndex, from 0) or Fallthrough. */
+final case class Evaluation(variation: Int, variant: VariantKey, value: Json, reason: String, ruleIndex: Option[Int], inExperiment: Boolean)
 
 object Evaluation:
   given JsonCodec[Evaluation] = DeriveJsonCodec.gen
 
 /** Evaluates a checked flag on a context given as JSON values by field (`kind.name`): what a UI previews before
   * saving a flag. The SDK compiles flags instead; both follow the same semantics:
-  * off → off variation; a target listing the key → its variation; the first matching rule → what it serves;
+  * off → off variation; a target listing the key → its variation; the first matching rule (turned on) → what it serves;
   * else the fallthrough. A missing (or null) value matches no condition and falls into the first rollout bucket. */
 object FlagEvaluator:
 
   def evaluate(feature: FeatureName, flag: CheckedFlag, context: Map[String, Json]): Evaluation =
     def result(variation: Int, reason: String, rule: Option[Int] = None, inExperiment: Boolean = false) =
-      Evaluation(variation, flag.variations(variation), reason, rule, inExperiment)
+      Evaluation(variation, flag.keys(variation), flag.variations(variation), reason, rule, inExperiment)
 
     def serve(served: CheckedServe): (Int, Boolean) =
       served match
@@ -34,7 +34,7 @@ object FlagEvaluator:
       flag.targets.find(t => keyOf(context.get(t.field.qualifiedName)).exists(t.values.contains)) match
         case Some(target) => result(target.variation, "TargetMatch")
         case None =>
-          flag.rules.indexWhere((rule, _) => matches(rule, context)) match
+          flag.rules.zipWithIndex.indexWhere { case ((rule, _), i) => !flag.disabled(i) && matches(rule, context) } match
             case -1 =>
               val (variation, experiment) = serve(flag.fallthrough)
               result(variation, "Fallthrough", inExperiment = experiment)

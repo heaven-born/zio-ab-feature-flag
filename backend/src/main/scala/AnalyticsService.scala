@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, MetricBetter, MetricDescription, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef}
+import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, MetricBetter, MetricDescription, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef, VariantKey}
 import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{IO, Task, ZIO, ZLayer}
 
@@ -17,14 +17,16 @@ object MetricView:
 
 /** One variation of an experiment for one metric. `mean`: per unit (for a conversion, the share of units that
   * converted). Against the control (Rollout.control, by default its first variation): `lift`, relative, with its 95% interval, and the p-value of
-  * the difference (a z-test). `expectedShare`: what the rollout gives it, to compare with `share`. */
+  * the difference (a z-test). `expectedShare`: what the rollout gives it, to compare with `share`. `variation`: its
+  * key. */
 final case class VariationResult(
-  variation: Int,
+  variation: VariantKey,
   units: Long,
   share: Double,
   expectedShare: Option[Double],
   converted: Long,
   mean: Double,
+  variance: Double, // of the metric per unit (p(1-p) for a conversion): for the sample size the UI estimates
   control: Boolean,
   lift: Option[Double],
   liftLow: Option[Double],
@@ -54,7 +56,7 @@ object IterationResults:
   given JsonCodec[IterationResults] = DeriveJsonCodec.gen
 
 /** A row of the per-variation aggregation in ClickHouse. */
-private final case class VariationRow(rule: String, unitKind: String, variation: Int, mixed: Int, units: Long, converted: Long, sum: Double, sumSq: Double)
+private final case class VariationRow(metric: String, rule: String, unitKind: String, variation: VariantKey, mixed: Int, units: Long, converted: Long, sum: Double, sumSq: Double)
 
 private object VariationRow:
   given JsonCodec[VariationRow] = DeriveJsonCodec.gen
@@ -67,6 +69,11 @@ private object MetricCount:
 /** Metrics (described in Postgres) and the events of experiments (in ClickHouse): what SDKs send, and the results of
   * experiments, computed per unit: a unit counts once, with the variation it saw first and the metric events after. */
 final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService):
+
+  /** The rows of stopped iterations, by project/environment/experiment/iteration/metric (they no longer change). */
+  private val stoppedRows = java.util.concurrent.ConcurrentHashMap[String, List[VariationRow]]()
+  /** How long after a stop events may still arrive (SDKs send them in batches): rows are kept only after it. */
+  private val LateEvents = 10 * 60 * 1000L
 
   private val Timestamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneOffset.UTC)
   private def timestamp(millis: Long) = Timestamp.format(Instant.ofEpochMilli(millis))
@@ -154,8 +161,9 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
              batch.exposures.map(e =>
                Map(
                  "ts" -> timestamp(e.ts), "project" -> project.value, "environment" -> environment.value, "service" -> batch.service,
-                 "feature" -> e.feature.value, "rule" -> e.rule.value, "unit_kind" -> e.unitKind, "unit_key" -> e.unitKey
-               ).toJson.dropRight(1) + s""","variation":${e.variation}}"""
+                 "feature" -> e.feature.value, "rule" -> e.rule.value, "variant" -> e.variant.value, "unit_kind" -> e.unitKind,
+                 "unit_key" -> e.unitKey
+               ).toJson
              )
            )
       _ <- clickHouse.insert(
@@ -185,21 +193,57 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
   ): IO[ApiError | Throwable, IterationResults] =
     for
       experiment <- flags.experiment(project, environment, id)
+      all <- described(project, environment)
+      name = metric.orElse(experiment.metrics.headOption).orElse(all.headOption.map(_._1.metric)).getOrElse("")
+      results <- resultsOf(project, environment, id, iteration, List(name))
+    yield results.head
+
+  /** The results of an iteration by several metrics (by default the experiment's own), in one query: what its page
+    * shows. */
+  def resultsOf(
+    project: ProjectName,
+    environment: EnvironmentName,
+    id: String,
+    iteration: Option[Int],
+    metrics: List[String]
+  ): IO[ApiError | Throwable, List[IterationResults]] =
+    for
+      experiment <- flags.experiment(project, environment, id)
       run <- ZIO.fromOption(iteration.fold(Some(experiment.current))(n => experiment.iterations.find(_.number == n)))
                .orElseFail(ApiError.NotFound(s"No iteration ${iteration.getOrElse("")} of ${experiment.name}"))
       all <- described(project, environment)
-      name = metric.orElse(experiment.metrics.headOption).orElse(all.headOption.map(_._1.metric)).getOrElse("")
-      (description, better, _) <- ZIO.fromOption(all.find(_._1.metric == name))
-                       .orElseFail(ApiError.NotFound(s"No metric '$name' in $project ($environment)"))
-      rows <- clickHouse.query[VariationRow](ResultsQuery, Map(
-                "project" -> project.value, "environment" -> environment.value, "feature" -> experiment.feature.value,
-                "metric" -> name, "rule" -> experiment.rule.value,
-                "since" -> run.startedAt.toString, "until" -> run.stoppedAt.getOrElse(4102444800000L).toString /* 2100: still running */
-              ))
-    yield
+      names = if metrics.nonEmpty then metrics.distinct else experiment.metrics
+      described <- ZIO.foreach(names)(name =>
+                     ZIO.fromOption(all.find(_._1.metric == name)).orElseFail(ApiError.NotFound(s"No metric '$name' in $project ($environment)"))
+                   )
+      rows <- rowsOf(project, environment, experiment, run, names)
+    yield described.map((description, better, _) => resultsFrom(experiment, run, description, better, rows.getOrElse(description.metric, Nil)))
+
+  /** Per metric, the per-variation rows of an iteration: one ClickHouse query for all the metrics not cached. A stopped
+    * iteration's rows no longer change (once late events are in): they are kept, by metric. */
+  private def rowsOf(project: ProjectName, environment: EnvironmentName, experiment: Experiment, run: ExperimentIteration, metrics: List[String]): Task[Map[String, List[VariationRow]]] =
+    val final_ = run.stoppedAt.exists(_ < java.lang.System.currentTimeMillis() - LateEvents)
+    def key(metric: String) = s"${project.value}/${environment.value}/${experiment.id}/${run.number}/$metric"
+    val cached = if final_ then metrics.flatMap(m => Option(stoppedRows.get(key(m))).map(m -> _)).toMap else Map.empty
+    val missing = metrics.filterNot(cached.contains)
+    if missing.isEmpty then ZIO.succeed(cached)
+    else
+      clickHouse.query[VariationRow](ResultsQuery, Map(
+        "project" -> project.value, "environment" -> environment.value, "feature" -> experiment.feature.value,
+        "metrics" -> missing.map(m => s"'${m.replace("\\", "\\\\").replace("'", "\\'")}'").mkString("[", ",", "]"),
+        "rule" -> experiment.rule.value,
+        "since" -> run.startedAt.toString, "until" -> run.stoppedAt.getOrElse(4102444800000L).toString /* 2100: still running */
+      )).map { rows =>
+        val fresh = missing.map(m => m -> rows.filter(_.metric == m)).toMap
+        if final_ then fresh.foreach((m, r) => stoppedRows.put(key(m), r))
+        cached ++ fresh
+      }
+
+  private def resultsFrom(experiment: Experiment, run: ExperimentIteration, description: MetricDescription, better: String, rows: List[VariationRow]): IterationResults =
       val expected = run.snapshot.weights.map(w => w.variation -> w.weight.toDouble / Bucketing.TotalWeight).toMap
+      val order = run.snapshot.variations.map(_.key).zipWithIndex.toMap
       val byKind = rows.groupBy(_.unitKind).toList.sortBy(_._1).map { (unitKind, group) =>
-        val byVariation = group.groupBy(_.variation).toList.sortBy(_._1).map { (_, rows) =>
+        val byVariation = group.groupBy(_.variation).toList.sortBy((k, _) => order.getOrElse(k, Int.MaxValue) -> k.value).map { (_, rows) =>
           rows.reduce((a, b) => a.copy(mixed = 0, units = a.units + b.units, converted = a.converted + b.converted, sum = a.sum + b.sum, sumSq = a.sumSq + b.sumSq))
         }
         UnitResults(
@@ -207,7 +251,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
           unitKind == description.unitKind,
           byVariation.map(_.units).sum,
           group.filter(_.mixed != 0).map(_.units).sum,
-          compare(byVariation, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
+          compare(byVariation, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control), order)
         )
       }
       // Before any exposure: the unit of the rollout, with nothing in it yet
@@ -219,14 +263,20 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
             run.snapshot.unitKind == description.unitKind,
             0,
             0,
-            compare(Nil, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
+            compare(Nil, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control), order)
           ))
       IterationResults(experiment, run.number, description, better, results)
 
   /** Each variation against the control (the rollout's, else the first variation with units): means, relative lift
     * with a 95% interval, two-sided z-test. A control no unit has seen yet is listed with 0 units, and nothing is
-    * compared with it. */
-  private def compare(rows: List[VariationRow], conversion: Boolean, expected: Map[Int, Double], control: Option[Int]): List[VariationResult] =
+    * compared with it. In the order of the variations (`order`: their indexes in the flag as the iteration recorded it). */
+  private def compare(
+    rows: List[VariationRow],
+    conversion: Boolean,
+    expected: Map[VariantKey, Double],
+    control: Option[VariantKey],
+    order: Map[VariantKey, Int]
+  ): List[VariationResult] =
     val total = rows.map(_.units).sum.toDouble
     def stats(r: VariationRow): (Double, Double) =
       val n = r.units.toDouble
@@ -239,7 +289,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
     control.orElse(rows.headOption.map(_.variation)).toList.flatMap { c =>
       val controlRow = rows.find(_.variation == c)
       val unseen = Option.when(controlRow.isEmpty)(
-        VariationResult(c, 0, 0, expected.get(c), 0, 0, control = true, None, None, None, None)
+        VariationResult(c, 0, 0, expected.get(c), 0, 0, 0, control = true, None, None, None, None)
       )
       val results = rows.map { r =>
         val (m, v) = stats(r)
@@ -257,6 +307,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
           expected.get(r.variation),
           r.converted,
           m,
+          v,
           isControl,
           against.collect { case (mc, diff, _) if mc != 0 => diff / mc },
           lift((mc, diff, se) => (diff - 1.96 * se) / mc),
@@ -264,7 +315,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
           against.collect { case (_, diff, se) if se > 0 => 2 * (1 - normalCdf(math.abs(diff / se))) }
         )
       }
-      (unseen.toList ++ results).sortBy(_.variation)
+      (unseen.toList ++ results).sortBy(r => order.getOrElse(r.variation, Int.MaxValue) -> r.variation.value)
     }
 
   /** Φ, by the error function (Abramowitz and Stegun 7.1.26, error below 1.5e-7). */
@@ -274,34 +325,40 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
     val erf = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-x * x)
     0.5 * (1 + math.signum(x) * erf)
 
-  /** Per unit: its first exposure (variation and time) and how many variations it saw; its metric events after the
-    * first exposure. Then per variation: units, units with an event, and the sum and sum of squares of their totals. */
+  /** Per metric of `metrics`: the units first exposed in the iteration (first variation and time, how many variations
+    * they saw), and only their events of those metrics after their first exposure; then per variation: units, units
+    * with an event, the sum and sum of squares of their totals. One query for all the metrics; the events of units
+    * outside the experiment are never read into the join. */
   private val ResultsQuery =
     """WITH firsts AS (
-      |  SELECT rule, unit_kind, unit_key, argMin(variation, ts) AS first_variation, min(ts) AS first_ts, uniqExact(variation) AS seen
+      |  SELECT rule, unit_kind, unit_key, argMin(variant, ts) AS first_variation, min(ts) AS first_ts, uniqExact(variant) AS seen
       |  FROM exposures
       |  WHERE project = {project:String} AND environment = {environment:String} AND feature = {feature:String}
       |    AND ts >= fromUnixTimestamp64Milli({since:Int64}) AND ts < fromUnixTimestamp64Milli({until:Int64})
       |    AND rule = {rule:String}
       |  GROUP BY rule, unit_kind, unit_key
       |),
+      |units AS (
+      |  SELECT rule, unit_kind, unit_key, first_variation, first_ts, seen, arrayJoin({metrics:Array(String)}) AS metric FROM firsts
+      |),
       |events AS (
-      |  SELECT unit_kind, unit_key, ts, value FROM metric_events
-      |  WHERE project = {project:String} AND environment = {environment:String} AND metric = {metric:String}
+      |  SELECT metric, unit_kind, unit_key, ts, value FROM metric_events
+      |  WHERE project = {project:String} AND environment = {environment:String} AND metric IN {metrics:Array(String)}
       |    AND ts >= fromUnixTimestamp64Milli({since:Int64}) AND ts < fromUnixTimestamp64Milli({until:Int64})
+      |    AND (unit_kind, unit_key) IN (SELECT unit_kind, unit_key FROM firsts)
       |),
       |per_unit AS (
-      |  SELECT f.rule AS rule, f.unit_kind AS unit_kind, f.unit_key AS unit_key, f.first_variation AS first_variation, f.seen AS seen,
-      |         countIf(e.unit_key != '' AND e.ts >= f.first_ts) AS hits,
-      |         sumIf(e.value, e.unit_key != '' AND e.ts >= f.first_ts) AS total
-      |  FROM firsts AS f LEFT JOIN events AS e ON e.unit_kind = f.unit_kind AND e.unit_key = f.unit_key
-      |  GROUP BY rule, unit_kind, unit_key, first_variation, seen
+      |  SELECT u.metric AS metric, u.rule AS rule, u.unit_kind AS unit_kind, u.unit_key AS unit_key, u.first_variation AS first_variation, u.seen AS seen,
+      |         countIf(e.unit_key != '' AND e.ts >= u.first_ts) AS hits,
+      |         sumIf(e.value, e.unit_key != '' AND e.ts >= u.first_ts) AS total
+      |  FROM units AS u LEFT JOIN events AS e ON e.metric = u.metric AND e.unit_kind = u.unit_kind AND e.unit_key = u.unit_key
+      |  GROUP BY metric, rule, unit_kind, unit_key, first_variation, seen
       |)
-      |SELECT rule, unit_kind AS unitKind, toInt32(first_variation) AS variation, toInt32(seen > 1) AS mixed,
+      |SELECT metric, rule, unit_kind AS unitKind, toString(first_variation) AS variation, toInt32(seen > 1) AS mixed,
       |       count() AS units, countIf(hits > 0) AS converted, sum(total) AS sum, sum(total * total) AS sumSq
       |FROM per_unit
-      |GROUP BY rule, unitKind, variation, mixed
-      |ORDER BY rule, variation""".stripMargin
+      |GROUP BY metric, rule, unitKind, variation, mixed
+      |ORDER BY metric, rule, variation""".stripMargin
 
 object AnalyticsService:
   val layer: ZLayer[Db & ClickHouse & FlagService, Nothing, AnalyticsService] =

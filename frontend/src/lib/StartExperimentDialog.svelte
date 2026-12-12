@@ -1,6 +1,7 @@
 <script>
+  import JsonEye from './JsonEye.svelte'
   import { api } from './api.js'
-  import { keyField, variationLabel } from './flag.js'
+  import { keyField, variationLabel, formatValue } from './flag.js'
   import { changeText, differences, ruleLabel, shortDate, snapshotOf, splitLabel } from './experiments.js'
 
   /** Starts an experiment on the saved rollout of a rule (its id, or 'fallthrough') of a flag: a new one, or a stopped
@@ -57,7 +58,7 @@
         name: form.name,
         hypothesis: form.hypothesis,
         metrics: judged,
-        control: Number(form.control),
+        control: planned.keys[Number(form.control)],
         reshuffle: form.reshuffle,
         ...(again ? { continue: again.id } : {})
       })
@@ -134,9 +135,10 @@
     {/if}
     <label class="field">
       Control
-      <select bind:value={form.control} title="The variation the others are compared with: what was served before">
+      <span class="with-eye"><select bind:value={form.control} title={type === 'string' ? formatValue(planned.variations[Number(form.control)]) : 'The variation the others are compared with: what was served before'}>
         {#each served as v}<option value={String(v)}>{variationLabel(planned.variations, v, type)}</option>{/each}
       </select>
+      {#if type === 'json'}<JsonEye value={planned.variations[Number(form.control)]} />{/if}</span>
     </label>
     {#if misfits.length > 0}
       <div class="alert {primaryMisfit ? 'error' : 'warn'}">

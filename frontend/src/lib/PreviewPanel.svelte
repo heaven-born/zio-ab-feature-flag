@@ -88,7 +88,7 @@
   <div class="alert warn small">Fix the flag to preview it: {errors.join('; ')}</div>
 {:else if result}
   <div class="preview-result">
-    Serves <b>{variationLabel(config.variations, result.variation, type)}</b>
+    Serves <b title={formatValue(config.variations[result.variation])}>{variationLabel(config.variations, result.variation, type)}</b>
     <span class="muted">— {reason(result)}{result.inExperiment ? ', in the experiment' : ''}</span>
   </div>
 {/if}

@@ -168,6 +168,12 @@ object Api:
     Method.PUT / scope / "experiments" / string("id") -> handler { (p: String, e: String, id: String, request: Request) =>
       respond(scoped(p, e).zip(body[ExperimentEdit](request)).flatMap((project, env, edit) => flags(_.editExperiment(project, env, id, edit))))
     },
+    // The results by several metrics at once (?metrics=A,B; by default the experiment's own): its page
+    Method.GET / scope / "experiments" / string("id") / "results" / "all" -> handler { (p: String, e: String, id: String, request: Request) =>
+      val iteration = request.queryParam("iteration").flatMap(_.toIntOption)
+      val metrics = request.queryParam("metrics").toList.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty)
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.resultsOf(project, env, id, iteration, metrics))))
+    },
     Method.GET / scope / "experiments" / string("id") / "results" -> handler { (p: String, e: String, id: String, request: Request) =>
       val iteration = request.queryParam("iteration").flatMap(_.toIntOption)
       val metric = request.queryParam("metric").filter(_.nonEmpty)

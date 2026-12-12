@@ -4,7 +4,7 @@ import analytics.Analytics
 import flag.{CompiledFlag, FlagStore}
 import schema.{FeatureCaseInfo, FeatureSchemas, FeatureValuesOf}
 
-import zio.{Tag, ZIO, ZLayer}
+import zio.{Tag, UIO, ZIO, ZLayer}
 
 import scala.util.control.NonFatal
 
@@ -31,18 +31,40 @@ trait FeatureService[FF[T, V] <: Feature[T, V], C] {
 }
 
 /** Evaluates the features of the family FF with the flags of the FlagStore and the ambient context C.
-  * An evaluation in an experiment is recorded as an exposure with Analytics (Analytics.disabled: none). */
+  * An evaluation in an experiment is recorded as an exposure with Analytics (Analytics.disabled: none).
+  * `hooks` run around every evaluation (EvaluationHook), in their order. */
 final class FeatureServiceLive[FF[T, V] <: Feature[T, V], C: Tag](
   schemas: FeatureSchemas[FF, C],
   flags: FlagStore[FF],
-  analytics: Analytics = Analytics.disabled
+  analytics: Analytics = Analytics.disabled,
+  hooks: Seq[EvaluationHook] = Nil
 ) extends FeatureService[FF, C] {
+
+  private val hookList = hooks.toVector
 
   def apply[K <: FF[F, V], F, V](v: K)(using info: FeatureCaseInfo[v.type, F, V]): FeatureOps[F, V] =
     new FeatureOps[F, V] {
 
       protected def evaluate[G <: F](gate: G, valuesOf: FeatureValuesOf[F, G]): ZIO[C, Nothing, EvaluationDetail[V]] =
         ZIO.serviceWithZIO[C] { ambientContext =>
+          if hookList.isEmpty then served(gate, valuesOf, ambientContext)
+          else
+            val index = info.index
+            val variationType = schemas.variationType(index)
+            val context = HookContext(
+              schemas.name(index),
+              variationType.name,
+              v.fallback,
+              FeatureServiceLive.Provider,
+              variationType.encode,
+              () => schemas.contextValues(index, valuesOf.values(gate), ambientContext),
+              schemas.keyField(index)
+            )
+            // Evaluated after the hooks' before
+            EvaluationHook.around(hookList, context)(ZIO.suspendSucceed(served(gate, valuesOf, ambientContext)))
+        }
+
+      private def served[G <: F](gate: G, valuesOf: FeatureValuesOf[F, G], ambientContext: C): UIO[EvaluationDetail[V]] =
           flags.flag(info.index) match
             case None =>
               ZIO.succeed(EvaluationDetail(v.fallback, None, EvaluationReason.Error(ErrorKind.FlagNotFound)))
@@ -50,44 +72,48 @@ final class FeatureServiceLive[FF[T, V] <: Feature[T, V], C: Tag](
               try
                 lazy val context = schemas.create(info.index, valuesOf.values(gate), ambientContext)
                 val (index, reason) = flag.evaluate(context)
-                val detail = EvaluationDetail(flag.variations(index).asInstanceOf[V], Some(index), reason)
+                val detail = EvaluationDetail(flag.variations(index).asInstanceOf[V], Some(flag.keys(index)), reason)
                 if !reason.experiment then ZIO.succeed(detail)
-                else exposure(flag, reason, index, context).as(detail)
+                else exposure(flag, reason, flag.keys(index), context).as(detail)
               catch
                 case NonFatal(e) =>
                   ZIO.succeed(EvaluationDetail(v.fallback, None, EvaluationReason.Error(ErrorKind.Exception(String.valueOf(e.getMessage)))))
-        }
 
-      private def exposure(flag: CompiledFlag, reason: EvaluationReason, variation: Int, context: AnyRef) =
+      private def exposure(flag: CompiledFlag, reason: EvaluationReason, variant: VariantKey, context: AnyRef) =
         // A rule without an id (a flag not from a server, which gives every rule one) cannot be told apart from the
         // others in the results: no exposure.
         val rule = reason match
           case EvaluationReason.RuleMatch(_, id, _) => id.map(RuleRef.Rule(_))
           case _                                    => Some(RuleRef.Fallthrough)
         (rule, flag.servedBy(reason).flatMap(_.experimentUnit(context))) match
-          case (Some(rule), Some((unitKind, unitKey))) => analytics.exposure(schemas.name(info.index), rule, variation, unitKind, unitKey)
+          case (Some(rule), Some((unitKind, unitKey))) => analytics.exposure(schemas.name(info.index), rule, variant, unitKind, unitKey)
           case _                                       => ZIO.unit
     }
 
 }
 
 object FeatureServiceLive {
-  def layer[F[T, V] <: Feature[T, V], C: Tag](using
+
+  /** The provider name hooks see (HookContext.provider): flags from this SDK's FlagStore. */
+  val Provider = "abff"
+
+  /** `hooks`: run around every evaluation (EvaluationHook). */
+  def layer[F[T, V] <: Feature[T, V], C: Tag](hooks: EvaluationHook*)(using
     Tag[FeatureSchemas[F, C]],
     Tag[FlagStore[F]],
     Tag[FeatureService[F, C]]
   ): ZLayer[FeatureSchemas[F, C] & FlagStore[F], Nothing, FeatureService[F, C]] =
     ZLayer.fromFunction((schemas: FeatureSchemas[F, C], flags: FlagStore[F]) =>
-      FeatureServiceLive[F, C](schemas, flags): FeatureService[F, C]
+      FeatureServiceLive[F, C](schemas, flags, hooks = hooks): FeatureService[F, C]
     )
 
   /** As `layer`, recording the exposures of experiments with Analytics. */
-  def withAnalytics[F[T, V] <: Feature[T, V], C: Tag](using
+  def withAnalytics[F[T, V] <: Feature[T, V], C: Tag](hooks: EvaluationHook*)(using
     Tag[FeatureSchemas[F, C]],
     Tag[FlagStore[F]],
     Tag[FeatureService[F, C]]
   ): ZLayer[FeatureSchemas[F, C] & FlagStore[F] & Analytics, Nothing, FeatureService[F, C]] =
     ZLayer.fromFunction((schemas: FeatureSchemas[F, C], flags: FlagStore[F], analytics: Analytics) =>
-      FeatureServiceLive[F, C](schemas, flags, analytics): FeatureService[F, C]
+      FeatureServiceLive[F, C](schemas, flags, analytics, hooks): FeatureService[F, C]
     )
 }

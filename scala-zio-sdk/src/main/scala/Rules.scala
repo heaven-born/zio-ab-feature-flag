@@ -7,6 +7,7 @@ export org.bvakulenko.abff.rules.{
   CheckedRule,
   CheckedServe,
   CheckedTarget,
+  CheckedWeight,
   Evaluation,
   FeatureCompatibility,
   FlagEvaluator,
@@ -31,6 +32,7 @@ export org.bvakulenko.abff.rules.{
   Rollout,
   Serve,
   TypeChecker,
+  Variation,
   VariationDescription,
   VariationTypeName,
   WeightedVariation,
@@ -53,3 +55,5 @@ type FeatureName = org.bvakulenko.abff.rules.FeatureName
 val FeatureName: org.bvakulenko.abff.rules.FeatureName.type = org.bvakulenko.abff.rules.FeatureName
 type RuleId = org.bvakulenko.abff.rules.RuleId
 val RuleId: org.bvakulenko.abff.rules.RuleId.type = org.bvakulenko.abff.rules.RuleId
+type VariantKey = org.bvakulenko.abff.rules.VariantKey
+val VariantKey: org.bvakulenko.abff.rules.VariantKey.type = org.bvakulenko.abff.rules.VariantKey

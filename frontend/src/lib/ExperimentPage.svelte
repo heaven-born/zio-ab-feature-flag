@@ -1,11 +1,13 @@
 <script>
+  import JsonEye from './JsonEye.svelte'
   import { api, experimentsHash, featureHash } from './api.js'
-  import { variationColors, variationLabel } from './flag.js'
+  import { variationColors, variationLabel, formatValue } from './flag.js'
   import VariationTag from './VariationTag.svelte'
   import { setContext } from 'svelte'
   import { changeText, date, defaultAudience, differences, ruleLabel, shortDate, snapshotOf } from './experiments.js'
   import StartExperimentDialog from './StartExperimentDialog.svelte'
   import ResultsTable from './ResultsTable.svelte'
+  import SampleSize from './SampleSize.svelte'
   import StopExperimentDialog from './StopExperimentDialog.svelte'
 
   /** An experiment: what it tests, its iterations (each with what it tested then) and the results of one, by a metric. */
@@ -55,10 +57,13 @@
     if (experiment && iteration != null) loadAll(iteration, experiment.metrics, changes)
   })
   async function loadAll(iteration, names) {
-    const all = await Promise.all(
-      names.map((m) => api.experimentResults(project, env, id, iteration, m).catch((e) => ({ error: e.message })))
-    )
-    metricResults = Object.fromEntries(names.map((m, k) => [m, all[k]]))
+    if (names.length === 0) return void (metricResults = {})
+    try {
+      const all = await api.experimentResultsOf(project, env, id, iteration, names)
+      metricResults = Object.fromEntries(all.map((r) => [r.metric.metric, r]))
+    } catch (e) {
+      metricResults = Object.fromEntries(names.map((m) => [m, { error: e.message }]))
+    }
   }
   $effect(() => {
     if (!experiment || iteration == null || !extra) return void (extraResults = null)
@@ -139,13 +144,13 @@
   const snapshot = $derived(run?.snapshot)
   const last = $derived(experiment?.iterations[experiment.iterations.length - 1])
 
-  // The colors of the variations shown: as the flag has them now, for the variations it still has at their index
+  // The colors of the variations shown: as the flag has them now (by key), else as the iteration recorded them
   const colors = $derived.by(() => {
     const shown = snapshot ?? last?.snapshot
     if (!shown) return []
     const flag = view?.flag?.config
-    const same = (i) => flag && JSON.stringify(flag.variations[i]) === JSON.stringify(shown.variations[i])
-    return variationColors({ variations: shown.variations, colors: shown.variations.map((_, i) => (same(i) ? flag.colors?.[i] ?? '' : '')) })
+    const now = (i) => (flag ? flag.colors?.[flag.keys.indexOf(shown.keys[i])] : null)
+    return variationColors({ variations: shown.variations, colors: shown.variations.map((_, i) => now(i) || shown.colors?.[i] || '') })
   })
   setContext('colors', { of: (i) => colors[i] })
 
@@ -182,7 +187,7 @@
         name: editing.name,
         hypothesis: editing.hypothesis,
         metrics: metricsList,
-        ...(experiment.status === 'running' ? { control: Number(editing.control) } : {})
+        ...(experiment.status === 'running' ? { control: last.snapshot.keys[Number(editing.control)] } : {})
       })
       editDialog.close()
     } catch (e) {
@@ -238,11 +243,12 @@
       {#if experiment.status === 'running'}
         <label class="field">
           Control
-          <select bind:value={editing.control} title="The variation the others are compared with; who gets what stays">
+          <span class="with-eye"><select bind:value={editing.control} title={type === 'string' ? formatValue(last.snapshot.variations[Number(editing.control)]) : 'The variation the others are compared with; who gets what stays'}>
             {#each last.snapshot.weights.filter((w) => w.weight > 0) as w (w.variation)}
               <option value={String(w.variation)}>{variationLabel(last.snapshot.variations, w.variation, type)}</option>
             {/each}
           </select>
+          {#if type === 'json'}<JsonEye value={last.snapshot.variations[Number(editing.control)]} />{/if}</span>
         </label>
       {/if}
       <div class="modal-actions">
@@ -301,6 +307,7 @@
       <h3 class="metric-title">{primary} <span class="muted small">primary</span></h3>
       {#if metricResults[primary]?.error}<div class="alert error">{metricResults[primary].error}</div>
       {:else if primaryResults}<ResultsTable results={primaryResults} variations={snapshot.variations} {type} />
+        <SampleSize results={primaryResults} startedAt={run.startedAt} stoppedAt={run.stoppedAt ?? null} />
       {:else}<p class="muted">Loading…</p>{/if}
     {/if}
 

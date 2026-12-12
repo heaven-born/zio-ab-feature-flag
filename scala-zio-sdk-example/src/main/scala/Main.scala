@@ -113,5 +113,5 @@ object Main extends ZIOAppDefault:
     program.provide(
       FeatureSchemas.layer[ShopFeatures, RequestInfo],
       FlagStoreLive.layer[ShopFeatures, RequestInfo](flags),
-      FeatureServiceLive.layer[ShopFeatures, RequestInfo]
+      FeatureServiceLive.layer[ShopFeatures, RequestInfo]()
     )

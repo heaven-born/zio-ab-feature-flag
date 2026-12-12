@@ -27,8 +27,9 @@ object MetricValueType:
 
 /** A unit saw a variation of a feature in an experiment: an evaluation whose rule (or default rule) serves a rollout
   * marked as an experiment. `rule`: the id of that rule, or the fallthrough. `unitKey`: the value of the rollout's
-  * bucketBy field, hashed by the SDK unless configured otherwise. `ts`: epoch milliseconds. */
-final case class ExposureEvent(ts: Long, feature: FeatureName, rule: RuleRef, variation: Int, unitKind: String, unitKey: String)
+  * bucketBy field, hashed by the SDK unless configured otherwise. `variant`: the key of the variation it saw.
+  * `ts`: epoch milliseconds. */
+final case class ExposureEvent(ts: Long, feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String)
 
 object ExposureEvent:
   given JsonCodec[ExposureEvent] = DeriveJsonCodec.gen

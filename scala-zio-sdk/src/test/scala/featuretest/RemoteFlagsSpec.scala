@@ -11,6 +11,8 @@ import zio.json.ast.Json
 import zio.test.{Spec, TestAspect, ZIOSpecDefault, assertTrue, suite, test}
 
 import java.time.{Instant, LocalDate}
+import scala.language.implicitConversions
+import ShopFixtures.{keyed, given}
 
 /** RemoteFlags with the flag server down: it starts from what its FlagCache has. */
 object RemoteFlagsSpec extends ZIOSpecDefault:
@@ -21,7 +23,7 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
     def save(project: ProjectName, environment: EnvironmentName, flags: CachedFlags): Task[Unit] = entries.update(_.updated(project -> environment, flags))
 
   private val beta = FlagConfig(
-    FeatureName("Beta"), on = true, List(Json.Bool(false), Json.Bool(true)), List(FlagRule("""email endsWith "@acme.com"""", 1)), Serve.variation(0), 0
+    FeatureName("Beta"), on = true, keyed(Json.Bool(false), Json.Bool(true)), List(FlagRule("""email endsWith "@acme.com"""", 1)), Serve.variation(0), 0
   )
 
   private def cacheWith(entries: Map[(ProjectName, EnvironmentName), CachedFlags]) =
@@ -40,7 +42,7 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
         ZLayer.succeed(FeatureSchemas[VisitorFeatures, RequestContext]),
         cache,
         RemoteFlags.layer[VisitorFeatures, RequestContext](config),
-        FeatureServiceLive.layer[VisitorFeatures, RequestContext]
+        FeatureServiceLive.layer[VisitorFeatures, RequestContext]()
       )
 
   def spec: Spec[Any, Any] = suite("RemoteFlags")(

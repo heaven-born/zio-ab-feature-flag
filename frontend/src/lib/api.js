@@ -1,4 +1,8 @@
-/** The backend's API (proxied by Vite under /api). Failures throw an ApiError with the server's messages. */
+import { experimentFromWire, fromWire, resultsFromWire, toWire } from './flag.js'
+
+/** The backend's API (proxied by Vite under /api). Failures throw an ApiError with the server's messages.
+  * Flags and experiments name variations by key on the server; here, by index (flag.js, fromWire and toWire): they
+  * are converted on the way in and out, so the pages never see a key. */
 export class ApiError extends Error {
   constructor(errors, status = null) {
     super(errors.join('\n'))
@@ -28,13 +32,18 @@ const e = encodeURIComponent
 /** Features, flags and segments belong to a project in an environment. */
 const scope = (project, env) => `/projects/${e(project)}/environments/${e(env)}`
 
+/** A FeatureView with its flag by index. */
+const feature = (view) => (view?.flag ? { ...view, flag: { ...view.flag, config: fromWire(view.flag.config) } } : view)
+const features = (views) => views.map(feature)
+const experiments = (list) => list.map(experimentFromWire)
+
 export const api = {
   environments: () => request('GET', '/environments'),
   createEnvironment: (name) => request('POST', '/environments', { name }),
   projects: () => request('GET', '/projects'),
   createProject: (name) => request('POST', '/projects', { name }),
-  features: (project, env) => request('GET', `${scope(project, env)}/features`),
-  feature: (project, env, feature) => request('GET', `${scope(project, env)}/features/${e(feature)}`),
+  features: (project, env) => request('GET', `${scope(project, env)}/features`).then(features),
+  feature: (project, env, name) => request('GET', `${scope(project, env)}/features/${e(name)}`).then(feature),
   checkRule: (project, env, feature, rule) =>
     request('POST', `${scope(project, env)}/features/${e(feature)}/check-rule`, { rule }),
   /** Saving a flag that changes who reaches a running experiment fails with 409, unless `newIteration`: it then starts
@@ -42,17 +51,17 @@ export const api = {
   /** What people say of a feature (description, tags, links), for all the environments of its project. */
   saveFeatureSettings: (project, env, feature, settings) =>
     request('PUT', `${scope(project, env)}/features/${e(feature)}/settings`, settings),
-  saveFlag: (project, env, feature, config, newIteration = false) =>
-    request('PUT', `${scope(project, env)}/flags/${e(feature)}${newIteration ? '?newIteration=true' : ''}`, config),
+  saveFlag: (project, env, name, config, newIteration = false) =>
+    request('PUT', `${scope(project, env)}/flags/${e(name)}${newIteration ? '?newIteration=true' : ''}`, toWire(config)).then(feature),
   /** The running experiments whose audience saving the flag (as edited) changes: [{ experiment, name, rule, takers, reasons }]. */
-  audience: (project, env, feature, flag) => request('POST', `${scope(project, env)}/features/${e(feature)}/audience`, flag),
+  audience: (project, env, feature, flag) => request('POST', `${scope(project, env)}/features/${e(feature)}/audience`, toWire(flag)),
   deleteFlag: (project, env, feature) => request('DELETE', `${scope(project, env)}/flags/${e(feature)}`),
   deleteFeature: (project, env, feature) => request('DELETE', `${scope(project, env)}/features/${e(feature)}`),
   /** What a flag (as edited) serves for a context: values by kind.name. */
   /** The rules of a flag (as edited) evaluation never gets to: [{ index, reach: 'never' | 'shadowed', by }]. */
-  reach: (project, env, feature, flag) => request('POST', `${scope(project, env)}/features/${e(feature)}/reach`, flag),
+  reach: (project, env, feature, flag) => request('POST', `${scope(project, env)}/features/${e(feature)}/reach`, toWire(flag)),
   evaluate: (project, env, feature, flag, context) =>
-    request('POST', `${scope(project, env)}/features/${e(feature)}/evaluate`, { flag, context }),
+    request('POST', `${scope(project, env)}/features/${e(feature)}/evaluate`, { flag: toWire(flag), context }),
   segments: (project, env) => request('GET', `${scope(project, env)}/segments`),
   /** Saving a segment that changes who reaches running experiments fails with 409, unless `newIteration`. */
   saveSegment: (project, env, segment, newIteration = false) =>
@@ -65,21 +74,29 @@ export const api = {
     request('PUT', `${scope(project, env)}/metrics/${e(metric)}/better`, { better }),
   /** Experiments: all of them, or a feature's. */
   experiments: (project, env, feature) =>
-    request('GET', `${scope(project, env)}/experiments${feature ? `?feature=${e(feature)}` : ''}`),
-  experiment: (project, env, id) => request('GET', `${scope(project, env)}/experiments/${e(id)}`),
-  /** Starts one on the saved rollout of a rule (its id, or 'fallthrough'): { rule, name, hypothesis, metrics, control, continue }. */
+    request('GET', `${scope(project, env)}/experiments${feature ? `?feature=${e(feature)}` : ''}`).then(experiments),
+  experiment: (project, env, id) => request('GET', `${scope(project, env)}/experiments/${e(id)}`).then(experimentFromWire),
+  /** Starts one on the saved rollout of a rule (its id, or 'fallthrough'): { rule, name, hypothesis, metrics, control, continue }.
+    * The variations named by key here (control). */
   startExperiment: (project, env, feature, start) =>
-    request('POST', `${scope(project, env)}/features/${e(feature)}/experiments`, start),
-  /** { winner, serveWinner } */
-  stopExperiment: (project, env, id, stop) => request('POST', `${scope(project, env)}/experiments/${e(id)}/stop`, stop),
-  /** { name, hypothesis, metrics } */
-  editExperiment: (project, env, id, edit) => request('PUT', `${scope(project, env)}/experiments/${e(id)}`, edit),
+    request('POST', `${scope(project, env)}/features/${e(feature)}/experiments`, start).then(experimentFromWire),
+  /** { winner, serveWinner }: the winner by key. */
+  stopExperiment: (project, env, id, stop) => request('POST', `${scope(project, env)}/experiments/${e(id)}/stop`, stop).then(experimentFromWire),
+  /** { name, hypothesis, metrics, control }: the control by key. */
+  editExperiment: (project, env, id, edit) => request('PUT', `${scope(project, env)}/experiments/${e(id)}`, edit).then(experimentFromWire),
   /** The results of an iteration (by default the last) by a metric (by default the primary one). */
   experimentResults: (project, env, id, iteration, metric) => {
     const query = new URLSearchParams()
     if (iteration != null) query.set('iteration', iteration)
     if (metric) query.set('metric', metric)
-    return request('GET', `${scope(project, env)}/experiments/${e(id)}/results?${query}`)
+    return request('GET', `${scope(project, env)}/experiments/${e(id)}/results?${query}`).then(resultsFromWire)
+  },
+  /** The results of an iteration by several metrics, in one request (and one query on the server). */
+  experimentResultsOf: (project, env, id, iteration, metrics) => {
+    const query = new URLSearchParams()
+    if (iteration != null) query.set('iteration', iteration)
+    query.set('metrics', metrics.join(','))
+    return request('GET', `${scope(project, env)}/experiments/${e(id)}/results/all?${query}`).then((all) => all.map(resultsFromWire))
   }
 }
 

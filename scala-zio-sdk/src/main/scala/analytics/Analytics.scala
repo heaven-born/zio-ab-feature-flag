@@ -78,7 +78,7 @@ object EventSink:
 /** Collects the events of experiments (exposures from FeatureService, metrics from Metrics) and sends them in the
   * background. Recording never fails and never waits: events that do not fit are dropped and counted. */
 trait Analytics:
-  def exposure(feature: FeatureName, rule: RuleRef, variation: Int, unitKind: String, unitKey: String): UIO[Unit]
+  def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String): UIO[Unit]
   def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]): UIO[Unit]
   def publishMetrics(metrics: List[MetricDescription]): UIO[Unit]
 
@@ -86,7 +86,7 @@ object Analytics:
 
   /** Records nothing. */
   val disabled: Analytics = new Analytics:
-    def exposure(feature: FeatureName, rule: RuleRef, variation: Int, unitKind: String, unitKey: String): UIO[Unit] = ZIO.unit
+    def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String): UIO[Unit] = ZIO.unit
     def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]): UIO[Unit] = ZIO.unit
     def publishMetrics(metrics: List[MetricDescription]): UIO[Unit] = ZIO.unit
 
@@ -115,7 +115,7 @@ object Analytics:
   ) extends Analytics:
 
     private val dropped = AtomicLong(0)
-    // the last time an exposure was sent, by feature, rule, variation and unit
+    // the last time an exposure was sent, by feature, rule, variant and unit
     private val exposed = ConcurrentHashMap[String, java.lang.Long]()
     private val windowMillis = config.exposureWindow.toMillis
 
@@ -128,16 +128,16 @@ object Analytics:
     private def offer(event: Either[ExposureEvent, MetricEvent]): UIO[Unit] =
       queue.offer(event).flatMap(accepted => ZIO.unless(accepted)(ZIO.succeed(dropped.incrementAndGet())).unit)
 
-    def exposure(feature: FeatureName, rule: RuleRef, variation: Int, unitKind: String, unitKey: String): UIO[Unit] =
+    def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String): UIO[Unit] =
       Clock.currentTime(MILLISECONDS).flatMap { now =>
         val key = hashed(unitKind, unitKey)
-        val dedup = s"$feature|${rule.value}|$variation|$unitKind|$key"
+        val dedup = s"$feature|${rule.value}|${variant.value}|$unitKind|$key"
         val last = exposed.get(dedup)
         if last != null && now - last < windowMillis then ZIO.unit
         else
           if exposed.size > 100000 then exposed.clear()
           exposed.put(dedup, now)
-          offer(Left(ExposureEvent(now, feature, rule, variation, unitKind, key)))
+          offer(Left(ExposureEvent(now, feature, rule, variant, unitKind, key)))
       }
 
     def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]): UIO[Unit] =

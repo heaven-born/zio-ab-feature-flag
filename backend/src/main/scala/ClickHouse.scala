@@ -58,8 +58,10 @@ final class ClickHouse(config: ClickHouseConfig, client: HttpClient):
 
 object ClickHouse:
 
-  /** The tables, created when missing. Partitioned by month; sorted so that the rows of a unit are together, for the
-    * per-unit aggregation of experiment results. */
+  /** The tables, created when missing, then brought up to date. Partitioned by month; sorted so that the rows of a
+    * unit are together, for the per-unit aggregation of experiment results.
+    * Exposures name the variation by its key (`variant`). `variation` is its index, from before variations had keys:
+    * the rows of then read it as their variant, the key their variation was given ("0", "1"...). */
   private val schema = List(
     """CREATE TABLE IF NOT EXISTS exposures (
       |  ts          DateTime64(3, 'UTC'),
@@ -69,7 +71,8 @@ object ClickHouse:
       |  service     LowCardinality(String),
       |  feature     LowCardinality(String),
       |  rule        LowCardinality(String),
-      |  variation   UInt16,
+      |  variation   UInt16 DEFAULT 0,
+      |  variant     LowCardinality(String) DEFAULT toString(variation),
       |  unit_kind   LowCardinality(String),
       |  unit_key    String
       |) ENGINE = MergeTree
@@ -87,7 +90,9 @@ object ClickHouse:
       |  value       Float64
       |) ENGINE = MergeTree
       |PARTITION BY toYYYYMM(ts)
-      |ORDER BY (project, environment, metric, unit_kind, unit_key, ts)""".stripMargin
+      |ORDER BY (project, environment, metric, unit_kind, unit_key, ts)""".stripMargin,
+    // Tables from before variation keys
+    "ALTER TABLE exposures ADD COLUMN IF NOT EXISTS variant LowCardinality(String) DEFAULT toString(variation) AFTER variation"
   )
 
   /** The client, with the tables created. Retries while ClickHouse starts. */

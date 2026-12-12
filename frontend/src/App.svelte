@@ -7,6 +7,7 @@
   import MetricList from './lib/MetricList.svelte'
   import ExperimentList from './lib/ExperimentList.svelte'
   import ExperimentPage from './lib/ExperimentPage.svelte'
+  import JsonModal from './lib/JsonModal.svelte'
 
   const LAST_PROJECT = 'abff.project'
   const LAST_ENV = 'abff.environment'
@@ -172,3 +173,5 @@
     {/key}
   {/if}
 </main>
+
+<JsonModal />

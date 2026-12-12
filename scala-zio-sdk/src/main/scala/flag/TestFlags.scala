@@ -15,7 +15,7 @@ import zio.{Ref, Tag, UIO, URLayer, ZEnvironment, ZIO, ZLayer}
   *     _    <- ZIO.serviceWithZIO[TestFlags[ShopFeatures, RequestInfo]](_.set(NewCheckout, true))
   *     page <- checkoutPage(anna)
   *   yield assertTrue(page == "new")
-  * }.provide(FeatureSchemas.layer[ShopFeatures, RequestInfo], flags, FeatureServiceLive.layer[ShopFeatures, RequestInfo])
+  * }.provide(FeatureSchemas.layer[ShopFeatures, RequestInfo], flags, FeatureServiceLive.layer[ShopFeatures, RequestInfo]())
   * }}}
   * Changes apply at once, also to services already built: a test can switch a flag halfway. */
 final class TestFlags[F[T, V] <: Feature[T, V], C] private (
@@ -34,18 +34,22 @@ final class TestFlags[F[T, V] <: Feature[T, V], C] private (
     change(feature) { current =>
       val base = current.getOrElse(flag(feature, List(variationType.encode(feature.fallback))))
       val json = variationType.encode(value)
-      val variations = if base.variations.contains(json) then base.variations else base.variations :+ json
-      val index = variations.indexOf(json)
+      val variations =
+        if base.variations.exists(_.value == json) then base.variations
+        else base.variations :+ Variation(VariantKey(base.variations.size.toString), json)
+      val key = variations.find(_.value == json).get.key
       val others = base.targets.map(t => t.copy(values = t.values.filterNot(keys.contains))).filter(_.values.nonEmpty)
-      base.copy(variations = variations, targets = others :+ Target(index, keys.toList))
+      base.copy(variations = variations, targets = others :+ Target(key, keys.toList))
     }
 
   /** The feature serves its fallback again. */
   def clear[T, V](feature: F[T, V]): UIO[Unit] =
     configs.updateZIO(all => apply(all - feature.toString))
 
-  private def flag(feature: Feature[?, ?], variations: List[zio.json.ast.Json]): FlagConfig =
-    FlagConfig(FeatureName(feature.toString), on = true, variations, Nil, Serve.variation(0), offVariation = 0)
+  /** Its variations keyed by their index: "0", "1"... */
+  private def flag(feature: Feature[?, ?], values: List[zio.json.ast.Json]): FlagConfig =
+    val variations = values.zipWithIndex.map((json, i) => Variation(VariantKey(i.toString), json))
+    FlagConfig(FeatureName(feature.toString), on = true, variations, Nil, Serve.variation(variations.head.key), offVariation = variations.head.key)
 
   private def change(feature: Feature[?, ?])(f: Option[FlagConfig] => FlagConfig): UIO[Unit] =
     configs.updateZIO(all => apply(all.updated(feature.toString, f(all.get(feature.toString)))))

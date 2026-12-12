@@ -25,7 +25,7 @@
     busy = true
     try {
       const picked = winner === '' ? null : Number(winner)
-      const stopped = await api.stopExperiment(project, env, experiment.id, { winner: picked, serveWinner: picked != null && serveWinner })
+      const stopped = await api.stopExperiment(project, env, experiment.id, { winner: picked == null ? null : snapshot.keys[picked], serveWinner: picked != null && serveWinner })
       dialog.close()
       onstopped?.(stopped)
     } catch (e) {

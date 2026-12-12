@@ -1,6 +1,7 @@
 <script>
+  import VariationTag from './VariationTag.svelte'
   import { untrack, getContext } from 'svelte'
-  import { keyFields, variationColor, variationLabel } from './flag.js'
+  import { keyFields, variationColor, variationLabel, formatValue } from './flag.js'
 
   // The variations' colors, as the flag editor resolves them (picked, else the palette's)
   const colorContext = getContext('colors')
@@ -43,7 +44,7 @@
   <div class="targets">
     {#each config.variations as _, i}
       <div class="target">
-        <span class="variation-name"><span class="swatch" style="background: {colorOf(i)}"></span>{variationLabel(config.variations, i, type)}</span>
+        <VariationTag variations={config.variations} index={i} {type} />
         <input
           value={texts[i] ?? ''}
           oninput={(e) => { texts[i] = e.currentTarget.value; update() }}

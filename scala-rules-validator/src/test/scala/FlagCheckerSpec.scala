@@ -3,8 +3,14 @@ package org.bvakulenko.abff.rules
 import zio.json.ast.Json
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 
+import scala.language.implicitConversions
+
 /** What a server does with a flag from the UI: check it against the feature's description before storing it. */
 object FlagCheckerSpec extends ZIOSpecDefault:
+
+  // Variations keyed by their index, as migrated flags are: "0", "1"...
+  private given Conversion[Int, VariantKey] = i => VariantKey(i.toString)
+  private def keyed(values: Json*): List[Variation] = values.toList.zipWithIndex.map((v, i) => Variation(i, v))
 
   private val feature = FeatureDescription(
     FeatureName("Layout"),
@@ -19,7 +25,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
   private val good = FlagConfig(
     feature = FeatureName("Layout"),
     on = true,
-    variations = List(Json.Str("list"), Json.Str("grid")),
+    variations = keyed(Json.Str("list"), Json.Str("grid")),
     rules = List(FlagRule("age >= 18", 1)),
     fallthrough = Serve.variation(0),
     offVariation = 0
@@ -32,7 +38,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
     },
     test("reports every problem: variation types, rules, variation indices") {
       val bad = good.copy(
-        variations = List(Json.Str("list"), Json.Num(2)),
+        variations = keyed(Json.Str("list"), Json.Num(2)),
         rules = List(FlagRule("""age = "old"""", 0), FlagRule("age > 1", 5)),
         fallthrough = Serve.variation(7)
       )
@@ -41,33 +47,33 @@ object FlagCheckerSpec extends ZIOSpecDefault:
           List(
             "Variation 1 (string): Expected String",
             "Rule 1 'age = \"old\"': Field customer.age (int): Expected Int",
-            "Rule 2: no variation 5 (there are 2)",
-            "Fallthrough: no variation 7 (there are 2)"
+            "Rule 2: no variation '5'",
+            "Fallthrough: no variation '7'"
           )
         )
       )
     },
     test("checks rollouts: weights, variations, bucketBy; bucketBy defaults to the key attribute") {
-      def rollout(weights: (Int, Int)*) = Rollout(weights.toList.map(WeightedVariation(_, _)))
+      def rollout(weights: (Int, Int)*) = Rollout(weights.toList.map((v, w) => WeightedVariation(v, w)))
       val byKey = good.copy(fallthrough = Serve.rollout(rollout(0 -> 50000, 1 -> 50000)))
       val bad = good.copy(
         rules = List(
           FlagRule("age >= 18", rollout(0 -> 50000, 3 -> 40000)),
           FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("age"))),
           FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("nope"))),
-          FlagRule("age >= 18", rollout(0 -> 100000, 1 -> 0).copy(experiment = true, control = Some(1)))
+          FlagRule("age >= 18", rollout(0 -> 100000, 1 -> 0).copy(experiment = true, control = Some[VariantKey](1)))
         ),
-        fallthrough = Serve(Some(0), Some(rollout(0 -> 100000)))
+        fallthrough = Serve(Some[VariantKey](0), Some(rollout(0 -> 100000)))
       )
       assertTrue(
         FlagChecker.check(byKey, feature).map(_.fallthrough) ==
-          Right(CheckedServe.Percentage(feature.fields.head, rollout(0 -> 50000, 1 -> 50000).weights, None, false)),
+          Right(CheckedServe.Percentage(feature.fields.head, List(CheckedWeight(0, 50000), CheckedWeight(1, 50000)), None, false)),
         FlagChecker.check(bad, feature) == Left(
           List(
-            "Rule 1 rollout weight 1: no variation 3 (there are 2)",
+            "Rule 1 rollout weight 1: no variation '3'",
             "Rule 1 rollout: weights sum to 90000, not 100000 (100%)",
             "Rule 3 rollout: Unknown field 'nope'",
-            "Rule 4 rollout: the control, variation 1, has no share of the rollout",
+            "Rule 4 rollout: the control, variation '1', has no share of the rollout",
             "Fallthrough: serves either a variation or a rollout"
           )
         )
@@ -85,8 +91,8 @@ object FlagCheckerSpec extends ZIOSpecDefault:
       assertTrue(
         FlagChecker.check(bad, feature) == Left(
           List(
-            "Target 3: no variation 4 (there are 2)",
-            "Targets: customer.id 'bob' is in the targets of variations 0 and 1"
+            "Target 3: no variation '4'",
+            "Targets: customer.id 'bob' is in the targets of variations '0' and '1'"
           )
         )
       )
@@ -109,6 +115,9 @@ object FlagCheckerSpec extends ZIOSpecDefault:
         eval("anna", "DE", 30) == (Json.Str("grid"), "RuleMatch", Some(1)),
         eval("dora", "US", 30) == (Json.Str("list"), "Fallthrough", None),
         FlagEvaluator.evaluate(FeatureName("Layout"), checked.copy(on = false), Map.empty).reason == "Off",
+        // Rule 1 turned off: carl goes on to the rules below it
+        FlagEvaluator.evaluate(FeatureName("Layout"), FlagChecker.check(flag.copy(rules = flag.rules.updated(0, flag.rules.head.copy(disabled = true))), feature, List(staff)).toOption.get,
+          Map("customer.id" -> Json.Str("carl"), "customer.country" -> Json.Str("DE"), "customer.age" -> Json.Num(30))).ruleIndex != Some(0),
         FlagChecker.check(flag, feature).left.toOption.exists(_.exists(_.contains("Unknown segment 'staff'")))
       )
     },
@@ -154,7 +163,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
           .fallthrough.rollout.flatMap(_.startedAt)
       assertTrue(
         stored.fallthrough.rollout.flatMap(_.startedAt) == Some(100L),
-        save(_.copy(control = Some(1))) == Some(100L),
+        save(_.copy(control = Some[VariantKey](1))) == Some(100L),
         save(_.copy(weights = List(WeightedVariation(0, 10000), WeightedVariation(1, 90000)))) == Some(200L),
         save(_.copy(seed = Some(7))) == Some(200L),
         save(_.copy(experiment = false)) == None

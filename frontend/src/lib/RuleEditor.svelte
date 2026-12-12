@@ -1,8 +1,9 @@
 <script>
+  import VariationTag from './VariationTag.svelte'
   import { getContext, untrack } from 'svelte'
   import { api, experimentHash } from './api.js'
   import { OPERATOR_LABELS, SEGMENT, operatorsOf, parseConditions, rulesText, usable, valueType } from './rules.js'
-  import { TOTAL_WEIGHT, fieldRef, resolveField, variationColor, variationLabel } from './flag.js'
+  import { TOTAL_WEIGHT, fieldRef, resolveField, variationColor, variationLabel, formatValue } from './flag.js'
   import ServeEditor from './ServeEditor.svelte'
   import ExperimentControls from './ExperimentControls.svelte'
 
@@ -12,11 +13,13 @@
 
   let {
     rule = $bindable(), index = 0, count = 1, project, env, feature, fields, variations, type, segments, onmove, onremove,
+    onduplicate = null, onmoveto = null, // the rule menu: a copy below it; to the top or the bottom
     bare = false, // only the conditions: no title, moving, removing or serve
     reach = null, // when evaluation never gets to it: { reach: 'never' | 'shadowed', by }
     labels = [], // how the rules of the flag are called, by index
     folding = null, // { collapsed, n }: Collapse all / Expand all, pressed n times
-    focused = 0 // linked to (a tick, once the flag is shown): unfolded, scrolled to and lit up for a moment
+    focused = 0, // linked to (a tick, once the flag is shown): unfolded, scrolled to and lit up for a moment
+    startFolded = false // folded when shown (a flag of many rules opens folded; a new rule opens unfolded)
   } = $props()
 
   const kinds = $derived([...new Set(fields.map((f) => f.kind))])
@@ -29,11 +32,29 @@
   const takesFrom = $derived(bare ? [] : experiments?.above?.[index] ?? [])
 
   // Folded: only the condition and what the rule serves (the editors stay, hidden, with their state)
-  let collapsed = $state(untrack(() => folding?.collapsed ?? false))
+  let collapsed = $state(untrack(() => startFolded))
   let naming = $state(false) // the name being typed (an edit button opens the field)
+  // Collapse all / Expand all pressed after it was shown (not before: a new rule opens unfolded)
+  const shownAt = untrack(() => folding?.n ?? 0)
   $effect(() => {
-    if (folding?.n) collapsed = folding.collapsed
+    if ((folding?.n ?? 0) > shownAt) collapsed = folding.collapsed
   })
+
+  // What is wrong with it, said on its folded line too (unfolded, the rule says it in full)
+  const problem = $derived(
+    check.state === 'error' ? 'The condition is invalid'
+    : reach?.reach === 'never' ? 'This rule never applies: no context matches it'
+    : reach?.reach === 'shadowed' ? 'This rule never applies: the rules above take everyone it matches'
+    : takesFrom.length ? 'This rule takes users out of a running experiment below it'
+    : null
+  )
+
+  // The rule menu (⋯): closes on a click outside it
+  let menuOpen = $state(false)
+  // Turned off: kept, skipped by evaluation
+  function setOn(on) {
+    rule.disabled = !on
+  }
 
   let root = $state()
   let lit = $state(false)
@@ -127,24 +148,32 @@
   }
 </script>
 
-<div class="rule" class:bare class:collapsed class:focused={lit} bind:this={root}>
+<svelte:window onclick={(e) => menuOpen && !e.target.closest?.('.rule-menu') && (menuOpen = false)} />
+
+<div class="rule" class:bare class:collapsed class:focused={lit} class:off={rule.disabled} bind:this={root}>
   <div class="rule-head">
     {#if !bare}
       <button class="icon fold" title={collapsed ? 'Expand the rule' : 'Collapse the rule'} aria-expanded={!collapsed}
         onclick={() => (collapsed = !collapsed)}>{collapsed ? '▸' : '▾'}</button>
+      <!-- On or off: an off rule is kept and skipped (not while an experiment runs on it: stop it first) -->
+      <label class="switch small rule-switch" title={locked ? lockedTitle : rule.disabled ? 'Off: evaluation skips this rule. Turn it on' : 'On. Turn it off to skip it, keeping it'}>
+        <input type="checkbox" checked={!rule.disabled} disabled={locked} onchange={(e) => setOn(e.currentTarget.checked)} />
+        <span class="slider"></span>
+      </label>
       {#if collapsed}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the fold button does it by keyboard -->
         <div class="fold-summary" title="Expand the rule" onclick={() => (collapsed = false)}>
-          <div><b>Rule {index + 1}</b>{#if rule.description?.trim()} {rule.description.trim()}{/if}</div>
+          <div><b>Rule {index + 1}</b>{#if rule.description?.trim()}{' '}{rule.description.trim()}{/if}{#if rule.disabled}<span class="badge off-badge">off</span>{/if}{#if
+            problem}<span class="fold-warning" title={problem}>⚠</span>{/if}</div>
           <code class="small rule-summary">{rule.rule || '—'}</code>
           <div>
-            <span class="muted small">→ {#each serves as x, k}{k > 0 ? ' / ' : ''}<span class="variation-name"><span class="swatch"
-              style="background: {colorOf(x.i)}"></span>{x.label}{x.share ? ` ${x.share}` : ''}</span>{/each}</span>
+            <span class="muted small">→ {#each serves as x, k}{k > 0 ? ' / ' : ''}<VariationTag {variations} index={x.i} {type} />{x.share ? ` ${x.share}` : ''}{/each}</span>
             {#if locked}<span class="badge running">experiment running</span>{/if}
           </div>
         </div>
       {:else}
         <b>Rule {index + 1}</b>
+        {#if rule.disabled}<span class="badge off-badge" title="Evaluation skips this rule">off</span>{/if}
       {/if}
       <span class="expanded-only">
         {#if naming}
@@ -173,7 +202,21 @@
     {#if !bare}
       <button class="icon" disabled={index === 0} title="Move up" onclick={() => onmove(-1)}>↑</button>
       <button class="icon" disabled={index === count - 1} title="Move down" onclick={() => onmove(1)}>↓</button>
-      <button class="icon" title={locked ? lockedTitle : 'Delete rule'} disabled={locked} onclick={onremove}>✕</button>
+      <div class="rule-menu">
+        <button class="icon" title="More" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>⋯</button>
+        {#if menuOpen}
+          <div class="menu" role="menu">
+            {#if onduplicate}<button role="menuitem" onclick={() => { menuOpen = false; onduplicate() }}>Duplicate</button>{/if}
+            {#if onmoveto}
+              <button role="menuitem" disabled={index === 0} onclick={() => { menuOpen = false; onmoveto('top') }}>Move to top</button>
+              <button role="menuitem" disabled={index === count - 1} onclick={() => { menuOpen = false; onmoveto('bottom') }}>Move to bottom</button>
+            {/if}
+            <hr />
+            <button role="menuitem" class="danger-item" disabled={locked} title={locked ? lockedTitle : ''}
+              onclick={() => { menuOpen = false; onremove() }}>Delete</button>
+          </div>
+        {/if}
+      </div>
     {/if}
   </div>
 

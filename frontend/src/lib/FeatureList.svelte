@@ -1,6 +1,7 @@
 <script>
   import { api, featureHash } from './api.js'
-  import { ago, formatValue, variationLabel } from './flag.js'
+  import JsonLink from './JsonLink.svelte'
+  import { ago, formatValue, shortValue, variationLabel } from './flag.js'
 
   let { project, env, changes } = $props()
 
@@ -86,7 +87,8 @@
             {/if}
           </td>
           <td><span class="tag">{f.description.variation.type}</span></td>
-          <td class="mono">{formatValue(f.description.variation.fallback)}</td>
+          <td class="mono" title={f.description.variation.type === 'json' ? undefined : formatValue(f.description.variation.fallback)}>{#if f.description.variation.type === 'json'}<JsonLink
+            value={f.description.variation.fallback} />{:else}{shortValue(f.description.variation.fallback)}{/if}</td>
           <td>
             {#if !f.flag}<span class="badge">no flag</span>
             {:else if f.flag.config.on}<span class="badge on">on</span>

@@ -1,15 +1,20 @@
 package org.bvakulenko.zio.abff.featuretest
 
 import org.bvakulenko.zio.abff.FeatureName
-import org.bvakulenko.zio.abff.{ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, WeightedVariation}
+import org.bvakulenko.zio.abff.{VariantKey, ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, WeightedVariation}
 import zio.json.ast.Json
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
 import ShopFixtures.*
 
-import zio.{ZIO, ZLayer}
+import org.bvakulenko.zio.abff.{EvaluationHook, FeatureServiceLive, HookContext}
+import org.bvakulenko.zio.abff.flag.FlagStoreLive
+
+import zio.{Ref, UIO, ZIO, ZLayer}
 import zio.json.DecoderOps
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
+import scala.language.implicitConversions
+import ShopFixtures.given
 
 /** Rules come as text (as from a server), are checked against the feature's context and choose the variation.
   * The shop features are Boolean: a flag of the fixtures serves true when one of its rules matches, else false.
@@ -336,9 +341,9 @@ object VariationSpec extends ZIOSpecDefault:
           adult  <- offers(OfferFeatures.Layout).variationDetail(adult)
           teen   <- offers(OfferFeatures.Layout).variationDetail(teen)
         yield assertTrue(
-          french == EvaluationDetail("cards", Some(2), EvaluationReason.RuleMatch(0)),
-          adult == EvaluationDetail("grid", Some(1), EvaluationReason.RuleMatch(1)),
-          teen == EvaluationDetail("list", Some(0), EvaluationReason.Fallthrough())
+          french == EvaluationDetail("cards", Some[VariantKey](2), EvaluationReason.RuleMatch(0)),
+          adult == EvaluationDetail("grid", Some[VariantKey](1), EvaluationReason.RuleMatch(1)),
+          teen == EvaluationDetail("list", Some[VariantKey](0), EvaluationReason.Fallthrough())
         )
       },
       test("an off flag serves its off variation, whatever the rules") {
@@ -347,7 +352,7 @@ object VariationSpec extends ZIOSpecDefault:
             .copy(on = false, offVariation = 1, fallthrough = Serve.variation(0))
         )
         offers(OfferFeatures.Layout).variationDetail(teen).map { detail =>
-          assertTrue(detail == EvaluationDetail("grid", Some(1), EvaluationReason.Off))
+          assertTrue(detail == EvaluationDetail("grid", Some[VariantKey](1), EvaluationReason.Off))
         }
       },
       test("a failing evaluation serves the fallback, with the error as the reason") {
@@ -355,16 +360,41 @@ object VariationSpec extends ZIOSpecDefault:
         offers(OfferFeatures.Layout).variationDetail(Account("x", null, 30)).map { detail =>
           assertTrue(
             detail.value == "list",
-            detail.variationIndex.isEmpty,
+            detail.variant.isEmpty,
             detail.reason.isInstanceOf[EvaluationReason.Error]
           )
         }
+      },
+      test("hooks run around evaluations: before in order, then after or error, and finallyAfter, in reverse") {
+        val schemas = FeatureSchemas[OfferFeatures, RequestContext]
+        val layout = schemas.compileFlag(flag("Layout", List(Json.Str("list"), Json.Str("grid")), FlagRule("age >= 18", 1))).toOption.get
+        for
+          log <- Ref.make(Vector.empty[String])
+          dying = EvaluationHook.onEvaluation((_, _) => ZIO.die(RuntimeException("a broken hook")))
+          offers = FeatureServiceLive[OfferFeatures, RequestContext](
+                     schemas, FlagStoreLive(Map(layout)), hooks = List(recording(log, "A"), dying, recording(log, "B"))
+                   )
+          served <- offers(OfferFeatures.Layout).variation(adult)
+          fallback <- offers(OfferFeatures.MaxItems).variation(adult, bigCart) // no flag
+          calls <- log.get
+        yield assertTrue(
+          served == "grid",
+          fallback == 10,
+          calls == Vector(
+            "A before Layout", "B before Layout",
+            "B after 1 key a-1 country DE", "A after 1 key a-1 country DE",
+            "B finally grid", "A finally grid",
+            "A before MaxItems", "B before MaxItems",
+            "B error FlagNotFound", "A error FlagNotFound",
+            "B finally 10", "A finally 10"
+          )
+        )
       },
       test("a flag that does not fit its feature is rejected with every problem") {
         val schemas = FeatureSchemas[OfferFeatures, RequestContext]
         assertTrue(
           schemas.compileFlag(flag("Layout", List(Json.Str("list"), Json.Bool(true)), FlagRule("age > 1", 3))) ==
-            Left(List("Variation 1 (string): Expected String", "Rule 1: no variation 3 (there are 2)")),
+            Left(List("Variation 1 (string): Expected String", "Rule 1: no variation '3'")),
           schemas.compileFlag(flag("Promo", List(Json.Obj("title" -> Json.Str("x"))))) ==
             Left(List("Variation 0 (json): .discount(missing)")),
           schemas.compileFlag(flag("Nope", List(Json.Str("x")))) == Left(List("Unknown feature 'Nope'"))
@@ -410,8 +440,8 @@ object VariationSpec extends ZIOSpecDefault:
           adult <- offers(OfferFeatures.Layout).variationDetail(adult)
           teen  <- offers(OfferFeatures.Layout).variationDetail(teen)
         yield assertTrue(
-          adult == EvaluationDetail("grid", Some(1), EvaluationReason.RuleMatch(0, inExperiment = true)),
-          teen == EvaluationDetail("list", Some(0), EvaluationReason.Fallthrough(inExperiment = false))
+          adult == EvaluationDetail("grid", Some[VariantKey](1), EvaluationReason.RuleMatch(0, inExperiment = true)),
+          teen == EvaluationDetail("list", Some[VariantKey](0), EvaluationReason.Fallthrough(inExperiment = false))
         )
       }
     )
@@ -429,6 +459,16 @@ object VariationSpec extends ZIOSpecDefault:
 
   private def promoJson(title: String, discount: Int): Json =
     Json.Obj("title" -> Json.Str(title), "discount" -> Json.Num(discount))
+
+  /** A hook that logs what it sees, named. */
+  private def recording(log: Ref[Vector[String]], name: String): EvaluationHook =
+    new EvaluationHook:
+      private def add(line: String): UIO[Unit] = log.update(_ :+ s"$name $line")
+      override def before(context: HookContext) = add(s"before ${context.feature}")
+      override def after(context: HookContext, detail: EvaluationDetail[?]) =
+        add(s"after ${detail.variant.fold("-")(_.value)} key ${context.targetingKey.getOrElse("-")} country ${context.attributes.getOrElse("account.country", "-")}")
+      override def error(context: HookContext, error: ErrorKind) = add(s"error $error")
+      override def finallyAfter(context: HookContext, detail: EvaluationDetail[?]) = add(s"finally ${detail.value}")
 
   private def offerService(flags: FlagConfig*) =
     serviceOf(FeatureSchemas[OfferFeatures, RequestContext], flags*)

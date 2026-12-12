@@ -216,7 +216,9 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     * the rules above. */
   def reach(project: ProjectName, environment: EnvironmentName, name: FeatureName, config: FlagConfig): IO[ApiError | Throwable, List[RuleReach]] =
     feature(project, environment, name).zipWith(repository.segments(project, environment)) { (f, segments) =>
-      Reach.of(config.rules.map(r => TypeChecker.check(r.rule, f.description, segments).toOption)).zipWithIndex.collect {
+      // A rule turned off is reached by nothing and covers nothing: no hint on it, and it shadows none below
+      Reach.of(config.rules.map(r => Option.when(!r.disabled)(r).flatMap(r => TypeChecker.check(r.rule, f.description, segments).toOption))).zipWithIndex.collect {
+        case (_, i) if config.rules(i).disabled => RuleReach(i, "off", Nil)
         case (Reach.Never, i)        => RuleReach(i, "never", Nil)
         case (Reach.Shadowed(by), i) => RuleReach(i, "shadowed", by)
       }
@@ -327,12 +329,11 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
       saved <- feature(project, environment, name)
     yield saved
 
-  /** The colors of the variations: one each at most, #rrggbb or "" (the UI picks), none twice. */
+  /** The colors of the variations: #rrggbb or "" (the UI picks), none twice. */
   private def checkColors(config: FlagConfig): Either[List[String], Unit] =
-    val picked = config.colors.filter(_.nonEmpty)
+    val picked = config.variations.map(_.color).filter(_.nonEmpty)
     val errors =
-      Option.when(config.colors.size > config.variations.size)(s"${config.colors.size} colors for ${config.variations.size} variations").toList ++
-        picked.filterNot(_.matches("#[0-9a-fA-F]{6}")).map(c => s"Color '$c' is not #rrggbb") ++
+      picked.filterNot(_.matches("#[0-9a-fA-F]{6}")).map(c => s"Color '$c' is not #rrggbb") ++
         picked.groupBy(_.toLowerCase).collect { case (c, cs) if cs.size > 1 => s"Two variations have the color $c" }
     if errors.isEmpty then Right(()) else Left(errors)
 

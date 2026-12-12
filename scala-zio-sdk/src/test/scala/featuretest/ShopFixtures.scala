@@ -1,7 +1,8 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import scala.language.implicitConversions
 import org.bvakulenko.zio.abff.FeatureName
-import org.bvakulenko.zio.abff.{Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, Serve}
+import org.bvakulenko.zio.abff.{Feature, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, Serve, VariantKey, Variation}
 import org.bvakulenko.zio.abff.flag.FlagStoreLive
 import org.bvakulenko.zio.abff.predicate.CompiledPredicate
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
@@ -10,6 +11,11 @@ import zio.{Tag, ULayer, ZLayer}
 import zio.json.ast.Json
 
 object ShopFixtures:
+
+  // Test flags name their variations by index, as migrated flags do ("0", "1"...): `import ShopFixtures.given`
+  given Conversion[Int, VariantKey] = i => VariantKey(i.toString)
+  given Conversion[List[Json], List[Variation]] = values => keyed(values*)
+  def keyed(values: Json*): List[Variation] = values.toList.zipWithIndex.map((v, i) => Variation(VariantKey(i.toString), v))
 
   val adult: Account = Account("a-1", "DE", 30)
   val teen: Account = Account("a-2", "DE", 16)
@@ -61,7 +67,7 @@ object ShopFixtures:
       FlagConfig(
         feature = FeatureName(feature.toString),
         on = true,
-        variations = List(Json.Bool(false), Json.Bool(true)),
+        variations = keyed(Json.Bool(false), Json.Bool(true)),
         rules = texts.toList.map(FlagRule(_, 1)),
         fallthrough = Serve.variation(0),
         offVariation = 0

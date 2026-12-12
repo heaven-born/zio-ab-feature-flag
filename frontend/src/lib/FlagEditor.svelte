@@ -1,7 +1,10 @@
 <script>
+  import JsonEye from './JsonEye.svelte'
+  import VariationTag from './VariationTag.svelte'
+  import JsonLink from './JsonLink.svelte'
   import { setContext, untrack } from 'svelte'
   import { api, listHash, featureHash } from './api.js'
-  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors, setVariationColor, keyFields } from './flag.js'
+  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors, setVariationColor, keyFields, shortValue } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
   import ExperimentList from './ExperimentList.svelte'
   import ColorPicker from './ColorPicker.svelte'
@@ -77,6 +80,9 @@
   })
   // Collapse all / Expand all: each press (n) folds or unfolds every rule; one can still be toggled on its own
   let folding = $state({ collapsed: false, n: 0 })
+  // A flag of FOLD_FROM rules or more opens with them folded (they read as a list); rules added later open unfolded
+  const FOLD_FROM = 3
+  let foldedAtStart = new Set() // the keys of the rules folded when the flag was shown
 
   // A rule linked to (?rule= in the address, from an experiment): scrolled to and lit up once the flag is shown
   let focusTick = $state(0)
@@ -92,7 +98,7 @@
     return { by, total: by.reduce((sum, c) => sum + c.n, 0) }
   })
   // A variation in short: a boolean or an enum by its value, others by index (their values may be long)
-  const shortLabel = (i) => (type === 'boolean' || type === 'enum' ? formatValue(draft.variations[i]) : `#${i}`)
+  const shortLabel = (i) => (type === 'boolean' || type === 'enum' ? shortValue(draft.variations[i]) : `#${i}`)
   let offAsked = $state(false)
   let offFlash = $state(false)
   $effect(() => {
@@ -187,6 +193,9 @@
     pending = null
     if (draft === null || normalized(config) !== normalized(draft)) {
       config.rules.forEach((r) => (r._key = nextKey++))
+      const fold = config.rules.length >= FOLD_FROM
+      foldedAtStart = new Set(fold ? config.rules.map((r) => r._key) : [])
+      folding = { collapsed: fold, n: folding.n }
       draft = config
       generation++
     }
@@ -251,6 +260,26 @@
 
   function addRule() {
     draft.rules.push({ _key: nextKey++, rule: '', variation: draft.variations.length > 1 ? 1 : 0 })
+  }
+
+  // A copy of a rule, just below it: its own id (the server gives one) and name, no experiment
+  function duplicate(index) {
+    const copy = clone(draft.rules[index])
+    delete copy.id
+    copy._key = nextKey++
+    if (copy.description?.trim()) copy.description = `${copy.description.trim()} (copy)`
+    if (copy.rollout) {
+      delete copy.rollout.experiment
+      delete copy.rollout.startedAt
+      delete copy.rollout.control
+    }
+    draft.rules.splice(index + 1, 0, copy)
+  }
+
+  function moveTo(index, where) {
+    const [rule] = draft.rules.splice(index, 1)
+    if (where === 'top') draft.rules.unshift(rule)
+    else draft.rules.push(rule)
   }
 
   function move(index, by) {
@@ -322,7 +351,8 @@
   {/if}
   {#if !view.flag}
     <div class="alert info">
-      This feature has no flag in {env}: its apps serve its fallback in the code, <code>{formatValue(view.description.variation.fallback)}</code>.
+      This feature has no flag in {env}: its apps serve its fallback in the code, {#if type === 'json'}<JsonLink value={view.description.variation.fallback} />{:else}<code
+        title={formatValue(view.description.variation.fallback)}>{shortValue(view.description.variation.fallback)}</code>{/if}.
       Set it up and create the flag.
     </div>
   {/if}
@@ -343,7 +373,7 @@
       <div class="alert info">
         <b>The flag is off:</b> nothing below applies until you turn it on. Set it up, check it in Try it, then turn
         it on and save. When <b>off</b>, everyone gets
-        <span class="variation-name"><span class="swatch" style="background: {colors[draft.offVariation]}"></span>{variationLabel(draft.variations, draft.offVariation, type)}</span>
+        <VariationTag variations={draft.variations} index={draft.offVariation} {type} />
         <a class="edit-link" href={featureHash(project, env, name, null, 'variations')} title="Change the off variation"
           onclick={() => (offAsked = true)}>✎</a>
       </div>
@@ -382,6 +412,7 @@
           bind:rule={draft.rules[i]}
           reach={unreachable[i] ?? null}
           {folding}
+          startFolded={foldedAtStart.has(rule._key) && !(focus && focus === rule.id)}
           focused={!!focus && focus === rule.id && focusTick}
           labels={draft.rules.map((r, j) => r.description?.trim() || `Rule ${j + 1}`)}
           index={i}
@@ -395,6 +426,8 @@
           {segments}
           onmove={(by) => move(i, by)}
           onremove={() => draft.rules.splice(i, 1)}
+          onduplicate={() => duplicate(i)}
+          onmoveto={(where) => moveTo(i, where)}
         />
       {/each}
       <div class="add-rule"><button onclick={addRule}>+ Add rule</button></div>
@@ -425,9 +458,9 @@
       {#snippet fallbackText()}
         {#if fallback != null}, the fallback is
           <!-- A boolean or an enum by its value; other types by the variation's index (their values may be long) -->
-          <span class="variation-name" title="The fallback in the code: served when the flag cannot be evaluated">{#if fallbackAt < 0}<code
-            >{formatValue(fallback)}</code> (no variation has it){:else}<span class="swatch" style="background: {colors[fallbackAt]}"></span>{#if
-            type === 'boolean' || type === 'enum'}{formatValue(fallback)}{:else}#{fallbackAt}{/if}{/if}</span>{/if}.
+          <span class="variation-name" title="The fallback in the code: served when the flag cannot be evaluated">{#if fallbackAt < 0}{#if type === 'json'}<JsonLink value={fallback} />{:else}<code
+             title={formatValue(fallback)}>{shortValue(fallback)}</code>{/if} (no variation has it){:else}<span class="swatch" style="background: {colors[fallbackAt]}"></span>{#if
+            type === 'boolean' || type === 'enum'}{shortValue(fallback)}{:else if type === 'json'}#{fallbackAt}&nbsp;<JsonLink value={fallback} />{:else}#{fallbackAt}{/if}{/if}</span>{/if}.
       {/snippet}
       {#if view.description.variation.type === 'boolean'}
         <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>{@render fallbackText()}</p>
@@ -444,10 +477,11 @@
         <span class="label">When <b>off</b>, serve</span>
         <span class="colored-select">
           <span class="swatch" style="background: {colors[draft.offVariation]}"></span>
-          <select bind:value={draft.offVariation} title="What the flag serves when it is off">
+          <select bind:value={draft.offVariation} title={type === 'string' ? formatValue(draft.variations[draft.offVariation]) : 'What the flag serves when it is off'}>
             {#each draft.variations as _, i}<option value={i}>{variationLabel(draft.variations, i, type)}</option>{/each}
           </select>
         </span>
+        {#if type === 'json'}<JsonEye value={draft.variations[draft.offVariation]} />{/if}
         <span class="muted small">to everyone, whatever the targeting{#if !draft.on} (the flag is off now){/if}</span>
       </div>
     </section>
@@ -523,7 +557,7 @@
     <div class="variation-colors">
       {#each draft.variations as _, i}
         <ColorPicker color={colors[i]} taken={colors.filter((_, j) => j !== i)} onpick={(c) => setVariationColor(draft, i, c)}
-          label="Change"><span class="color-name">{variationLabel(draft.variations, i, type)}</span></ColorPicker>
+          label="Change"><span class="color-name" title={formatValue(draft.variations[i])}>{variationLabel(draft.variations, i, type)}</span></ColorPicker>
       {/each}
     </div>
   </section>

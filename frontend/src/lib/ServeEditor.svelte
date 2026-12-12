@@ -1,6 +1,8 @@
 <script>
+  import JsonEye from './JsonEye.svelte'
+  import VariationTag from './VariationTag.svelte'
   import { getContext } from 'svelte'
-  import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel, variationColor } from './flag.js'
+  import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel, variationColor, formatValue } from './flag.js'
 
   // The variations' colors, as the flag editor resolves them (picked, else the palette's)
   const colorContext = getContext('colors')
@@ -114,10 +116,12 @@
     <!-- The color of the variation served, in the closed list (an open native list cannot show colors) -->
     <span class="colored-select">
       <span class="swatch" style="background: {colorOf(serve.variation ?? 0)}"></span>
-      <select value={serve.variation ?? 0} onchange={(e) => (serve.variation = Number(e.currentTarget.value))}>
+      <select value={serve.variation ?? 0} onchange={(e) => (serve.variation = Number(e.currentTarget.value))}
+        title={type === 'string' ? formatValue(variations[serve.variation ?? 0]) : undefined}>
         {#each variations as _, i}<option value={i}>{variationLabel(variations, i, type)}</option>{/each}
       </select>
     </span>
+    {#if type === 'json'}<JsonEye value={variations[serve.variation ?? 0]} />{/if}
   {/if}
   </fieldset>
   {/if}
@@ -130,7 +134,7 @@
         {#each variations as _, i}
           {#if weightOf(i) > 0}
             <div style="width: {(weightOf(i) * 100) / Math.max(total, TOTAL_WEIGHT)}%; background: {colorOf(i)}"
-              title="{variationLabel(variations, i, type)}: {weightOf(i) / (TOTAL_WEIGHT / 100)}%"></div>
+              title="{type === 'json' ? `#${i} json` : `#${i} ${formatValue(variations[i])}`}: {weightOf(i) / (TOTAL_WEIGHT / 100)}%"></div>
           {/if}
         {/each}
       </div>
@@ -141,7 +145,7 @@
           <input type="number" min="0" max="100" step="0.001" value={weightOf(i) / (TOTAL_WEIGHT / 100)}
             onchange={(e) => setWeight(i, e.currentTarget.value)} />
           <span class="pct">%</span>
-          <span class="variation-name"><span class="swatch" style="background: {colorOf(i)}"></span>{variationLabel(variations, i, type)}</span>
+          <VariationTag {variations} index={i} {type} />
           {#if !locked}
             <div class="segmented steps">
               {#each STEPS as step}

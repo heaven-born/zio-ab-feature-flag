@@ -45,11 +45,12 @@ object CompiledServe:
 /** Individual targets on one field (by its index in the context): its value (as a string) -> variation. */
 final case class CompiledTargets(fieldIndex: Int, variations: Map[String, Int])
 
-/** A flag ready to evaluate: variation values decoded, targets by field, rules compiled to predicates, each with what
-  * it serves; `ruleIds`: the stable ids of the rules, in their order. */
+/** A flag ready to evaluate: variation values decoded (by index, `keys` theirs), targets by field, rules compiled to
+  * predicates, each with what it serves; `ruleIds`: the stable ids of the rules, in their order. */
 final case class CompiledFlag(
   on: Boolean,
   variations: Vector[Any],
+  keys: Vector[VariantKey],
   rules: Vector[(CompiledPredicate, CompiledServe)],
   fallthrough: CompiledServe,
   offVariation: Int,

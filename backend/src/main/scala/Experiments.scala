@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, WeightedVariation}
+import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, VariantKey, Variation, WeightedVariation}
 import zio.json.ast.Json
 import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{Task, ZLayer}
@@ -10,16 +10,17 @@ import java.time.Instant
 import scala.collection.mutable.ListBuffer
 
 /** What an iteration of an experiment tested, as it was when it started: the rule (its name and condition; none for
-  * the default rule), the variations, the split, the control and the unit. Kept, so results stay readable after the
-  * rule changes or is deleted. The control and the names follow edits that do not restart the experiment. */
+  * the default rule), the variations (with their keys, which the split, the control and the results name them by), the
+  * split, the control and the unit. Kept, so results stay readable after the rule changes or is deleted. The control,
+  * the names and the variations' values and colors follow edits that do not restart the experiment. */
 final case class ExperimentSnapshot(
   rule: RuleRef,
   ruleIndex: Option[Int],
   description: Option[String],
   condition: Option[String],
-  variations: List[Json],
+  variations: List[Variation],
   weights: List[WeightedVariation],
-  control: Int,
+  control: VariantKey,
   bucketBy: Option[String],
   seed: Option[Long],
   unitKind: String,
@@ -57,7 +58,7 @@ final case class Experiment(
   hypothesis: String,
   metrics: List[String],
   status: String,
-  winner: Option[Int],
+  winner: Option[VariantKey],
   createdAt: Long,
   iterations: List[ExperimentIteration]
 ):
@@ -78,7 +79,7 @@ final case class ExperimentStart(
   name: String = "",
   hypothesis: String = "",
   metrics: List[String] = Nil,
-  control: Option[Int] = None,
+  control: Option[VariantKey] = None,
   `continue`: Option[String] = None,
   reshuffle: Boolean = false
 )
@@ -88,13 +89,13 @@ object ExperimentStart:
 
 /** A request to stop an experiment: the winner, if one is picked, and whether its rule then serves it to everyone
   * there (instead of the rollout). */
-final case class ExperimentStop(winner: Option[Int] = None, serveWinner: Boolean = false)
+final case class ExperimentStop(winner: Option[VariantKey] = None, serveWinner: Boolean = false)
 
 object ExperimentStop:
   given JsonCodec[ExperimentStop] = DeriveJsonCodec.gen
 
 /** `control`: of a running experiment, the variation the others are compared with (its rollout's control). */
-final case class ExperimentEdit(name: String, hypothesis: String = "", metrics: List[String] = Nil, control: Option[Int] = None)
+final case class ExperimentEdit(name: String, hypothesis: String = "", metrics: List[String] = Nil, control: Option[VariantKey] = None)
 
 object ExperimentEdit:
   given JsonCodec[ExperimentEdit] = DeriveJsonCodec.gen
@@ -106,17 +107,22 @@ enum ExperimentChange:
   case Continue(id: String, iteration: ExperimentIteration)
   /** Its rollout changed: the iteration stops, the next one starts. */
   case Restart(id: String, stopped: Int, at: Long, reason: String, next: ExperimentIteration)
-  case Stop(id: String, number: Int, at: Long, reason: String, winner: Option[Int])
+  case Stop(id: String, number: Int, at: Long, reason: String, winner: Option[VariantKey])
   /** Edits that do not restart it (its control, the rule's name, the variation values): its snapshot follows. */
   case Update(id: String, number: Int, snapshot: ExperimentSnapshot)
 
 object Experiments:
 
-  /** The rule (none for the default rule) and rollout an experiment of `rule` tests in this flag, if it has them. */
+  /** The rule (none for the default rule) and rollout an experiment of `rule` tests in this flag, if it has them: a
+    * rule turned off serves nothing. */
   def served(config: FlagConfig, rule: RuleRef): Option[(Option[(FlagRule, Int)], Rollout)] = rule match
     case RuleRef.Fallthrough => config.fallthrough.rollout.map(None -> _)
     case RuleRef.Rule(id) =>
-      config.rules.zipWithIndex.find(_._1.id.contains(id)).flatMap((r, i) => r.rollout.map(Some(r -> i) -> _))
+      config.rules.zipWithIndex.find(_._1.id.contains(id)).filterNot(_._1.disabled).flatMap((r, i) => r.rollout.map(Some(r -> i) -> _))
+
+  /** The rules above `ref` that evaluation checks (those turned on), with their indexes in the flag. */
+  private def rulesAbove(config: FlagConfig, ref: RuleRef): Option[List[(FlagRule, Int)]] =
+    served(config, ref).map((r, _) => config.rules.zipWithIndex.take(r.fold(config.rules.size)(_._2)).filterNot(_._1.disabled))
 
   /** The rollouts of the flag marked as experiments, by rule. */
   def marked(config: FlagConfig): List[RuleRef] =
@@ -141,12 +147,12 @@ object Experiments:
         r.map(_._1.rule),
         config.variations,
         rollout.weights,
-        rollout.controlVariation,
+        rollout.controlVariation.getOrElse(config.variations.head.key),
         rollout.bucketBy,
         rollout.seed,
         unitKind(feature, rollout),
         Some(Above(
-          config.rules.take(r.fold(config.rules.size)(_._2)).map(x => RuleAbove(x.id, x.rule)),
+          config.rules.take(r.fold(config.rules.size)(_._2)).filterNot(_.disabled).map(x => RuleAbove(x.id, x.rule)),
           config.targets
         ))
       )
@@ -180,19 +186,18 @@ object Experiments:
     def check(rule: String) = TypeChecker.check(rule, feature.fields, later).toOption
     def changedSegments(rule: String) =
       ExpressionParser.parse(rule).toOption.toList.flatMap(RawExpr.segments).filter(n => segments.find(_.name == n) != later.find(_.name == n))
-    def above(config: FlagConfig, ref: RuleRef) = served(config, ref).map((r, _) => config.rules.take(r.fold(config.rules.size)(_._2)))
     def name(r: FlagRule, i: Int) = r.description.map(_.trim).filter(_.nonEmpty).getOrElse(s"Rule ${i + 1}")
     experiments.filter(_.running).flatMap { e =>
       for
-        before <- above(previous, e.rule)
-        after  <- above(next, e.rule)
+        before <- rulesAbove(previous, e.rule)
+        after  <- rulesAbove(next, e.rule)
         target  = served(next, e.rule).flatMap(_._1).map(_._1.rule)
-        change  = Reach.audience(before.map(r => checkBefore(r.rule)), after.map(r => check(r.rule)), target.flatMap(check))
+        change  = Reach.audience(before.map(r => checkBefore(r._1.rule)), after.map(r => check(r._1.rule)), target.flatMap(check))
         own     = target.toList.flatMap(changedSegments)
         if !change.none || target.exists(check(_).isEmpty) || own.nonEmpty
       yield e -> (
-        change.takers.map(i => s"${name(after(i), i)} takes users out of it") ++
-          change.givers.map(i => s"${name(before(i), i)}, as it was, no longer takes users before it") ++
+        change.takers.map(k => s"${name.tupled(after(k))} takes users out of it") ++
+          change.givers.map(k => s"${name.tupled(before(k))}, as it was, no longer takes users before it") ++
           own.map(n => s"its own rule uses segment \"$n\", which changes")
       )
     }
@@ -200,12 +205,11 @@ object Experiments:
   /** The rules above the rule of `experiment` in `next` (indexes) that take contexts the rules above it did not. */
   def audienceTakers(feature: FeatureDescription, segments: List[Segment], previous: FlagConfig, next: FlagConfig, experiment: Experiment): List[Int] =
     def check(rule: String) = TypeChecker.check(rule, feature.fields, segments).toOption
-    def above(config: FlagConfig) = served(config, experiment.rule).map((r, _) => config.rules.take(r.fold(config.rules.size)(_._2)))
     (for
-      before <- above(previous)
-      after  <- above(next)
+      before <- rulesAbove(previous, experiment.rule)
+      after  <- rulesAbove(next, experiment.rule)
       target  = served(next, experiment.rule).flatMap(_._1).map(_._1.rule)
-    yield Reach.audience(before.map(r => check(r.rule)), after.map(r => check(r.rule)), target.flatMap(check)).takers).getOrElse(Nil)
+    yield Reach.audience(before.map(r => check(r._1.rule)), after.map(r => check(r._1.rule)), target.flatMap(check)).takers.map(after(_)._2)).getOrElse(Nil)
 
   /** The flag with the rollout of `rule` starting again at `now`: a new iteration of its experiment. */
   def restartAt(config: FlagConfig, rule: RuleRef, now: Long): FlagConfig =
@@ -244,6 +248,7 @@ object Experiments:
             else
               e.rule match
                 case RuleRef.Fallthrough                                        => "the default rule serves one variation"
+                case RuleRef.Rule(id) if next.rules.exists(r => r.id.contains(id) && r.disabled) => "the rule was turned off"
                 case RuleRef.Rule(id) if next.rules.exists(_.id.contains(id))   => "the rule serves one variation"
                 case _                                                          => "the rule was deleted"
           List(ExperimentChange.Stop(e.id, current.number, now, reason, stop.filter(_._1 == e.id).flatMap(_._2.winner)))
@@ -336,7 +341,7 @@ final class ExperimentRepository(db: Db):
         r.getString(5),
         r.getArray(6).getArray.asInstanceOf[Array[String]].toList,
         r.getString(7),
-        Option(r.getObject(8)).map(_.asInstanceOf[Int]),
+        Option(r.getString(8)).map(VariantKey(_)),
         r.getTimestamp(9).getTime,
         Nil
       )
@@ -415,12 +420,10 @@ final class ExperimentRepository(db: Db):
     s.setInt(4, number)
     s.executeUpdate()
 
-  private def status(c: Connection, id: String, status: String, winner: Option[Int]): Unit =
+  private def status(c: Connection, id: String, status: String, winner: Option[VariantKey]): Unit =
     val s = c.prepareStatement("update experiments set status = ?, winner = ? where id = ?")
     s.setString(1, status)
-    winner match
-      case Some(w) => s.setInt(2, w)
-      case None    => s.setNull(2, java.sql.Types.INTEGER)
+    s.setString(2, winner.map(_.value).orNull)
     s.setString(3, id)
     s.executeUpdate()
 

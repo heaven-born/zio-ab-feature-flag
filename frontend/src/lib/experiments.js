@@ -44,6 +44,8 @@ export function snapshotOf(config, rule) {
     description: index < 0 ? null : config.rules[index].description?.trim() || null,
     condition: index < 0 ? null : config.rules[index].rule,
     variations: config.variations,
+    keys: config.keys,
+    colors: config.colors,
     weights: serve.rollout.weights,
     control: serve.rollout.control ?? served[0] ?? 0,
     bucketBy: serve.rollout.bucketBy ?? null,

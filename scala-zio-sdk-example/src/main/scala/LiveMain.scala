@@ -103,7 +103,7 @@ object LiveMain extends ZIOAppDefault:
       ),
       // Exposures of experiments and metric events, sent to the flag server (unit keys hashed)
       Analytics.http(baseUrl, AnalyticsConfig(ShopManifest.project, environment, service = "shop-live")),
-      FeatureServiceLive.withAnalytics[ShopFeatures, RequestInfo],
+      FeatureServiceLive.withAnalytics[ShopFeatures, RequestInfo](),
       Metrics.layer[ShopMetrics],
       // Where the last flags are kept for a start while the server is down: none here; a file or Redis in production.
       // Without the server nor a cache, the app does not start (RemoteConfig.withoutFlags = FailStart, the default)

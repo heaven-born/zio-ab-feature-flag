@@ -69,7 +69,8 @@ The UI configures a flag and the server checks it. The SDK then evaluates it in 
 1. **Off**: the off variation.
 2. **Individual targets**: the contexts whose key (by default the feature's single `Key` attribute) is listed for a
    variation get it.
-3. **Rules**, in order: the first that matches serves a variation or a percentage rollout.
+3. **Rules**, in order: the first that matches serves a variation or a percentage rollout. A rule turned off
+   (`disabled`) is kept and skipped.
 4. **The default rule** (fallthrough): a variation or a rollout.
 
 When the flag cannot be evaluated (there is no flag, it does not fit the feature, or no flags have come yet), the SDK
@@ -89,6 +90,22 @@ enum Recommender derives VariationType:
 
 Its values are the names of its cases. They are published with the feature, the UI offers exactly them (like
 `false` and `true` for a boolean), and the server refuses any other value.
+
+Where the UI names a variation (lists, rollouts, folded rules, targets, experiments), a boolean or an enum shows its
+value and the others their index with the value: `#1 grid`. A string is cut to 35 characters (the whole value in a
+hover title). A JSON value is not shown there: it reads `■ #2 json`, and `json` opens a popup with the value
+formatted and highlighted, with Copy. Next to a list of JSON variations (one variation, the off variation, the
+control), an eye shows the JSON of the one picked. The fields where the variations are edited show them in full.
+
+### Variation keys
+
+Every variation of a flag has a **key**, given when it is created and never changed: rules, rollouts, targets, the
+off variation, experiments and their results name it by its key, not by its position or value. Reordering or
+removing variations, or editing a value, never moves results to another variation, and a new variation never takes
+an old key. New keys are random (`39ab1fef`); a new boolean or enum flag keys its variations by value (`true`,
+`Popular`). `variationDetail` reports the key served as `variant` (OpenFeature's variant), and exposures carry it.
+The Variations tab shows each key next to its value. Variations from before keys were keyed by their index (`"0"`,
+`"1"`…), so what named them then still names them.
 
 ### Rules
 
@@ -157,6 +174,10 @@ hypothesis, the metrics that judge it (the primary one first) and iterations.
   - **Results**: the guardrail warnings; the primary metric in full (units, shares against the rollout, conversion
     or mean, lift, p-value, a sample ratio mismatch warning); the secondary metrics in short, a row per variation,
     each unfolding to its full table; and any other metric of the project, on demand;
+  - **Enough data?**, under the primary metric: the smallest lift the units so far would show, and how many units
+    each variation needs to show a lift one picks (1–20%), with how far along it is and, while it runs, how many
+    more days at its pace. A two-sided test at p < 0.05 with 80% power, the control's variance (sent with the results)
+    taken for every variation. Stopping as soon as a result looks significant finds false winners: wait for the units;
   - **Setup**, folded: the hypothesis, the rule and its condition, the split, the control, the unit, the metrics, what
     changed since the iteration before (shown in the folded line when it reassigns units) and when it stopped.
 
@@ -202,9 +223,14 @@ On/Off switch are in the header, for all the tabs; a tab with unsaved changes ha
 says the flag has some.
 
 - **Targeting**: individual targets, the rules and the default rule, in the order they are evaluated. A rule's id in
-  the address (`?rule=…`) scrolls to it.
-- **Variations**: the variations, the fallback in the code (by value for a boolean or an enum, by index otherwise),
-  and the off variation: what everyone gets while the flag is off.
+  the address (`?rule=…`) scrolls to it. Each rule has an on/off switch: an off rule is kept, greyed and skipped by
+  evaluation (in the SDK, Try it and the reach hints), so the rules below it get its contexts. Turning off a rule
+  above a running experiment changes who reaches it (a new iteration, as for any edit there); a rule an experiment runs
+  on cannot be turned off until it stops. Its ⋯ menu: Duplicate (a copy below it, with its own id and no experiment),
+  Move to top, Move to bottom, Delete. A flag of three rules or more opens with them folded (number, name, condition, what each
+  serves, ⚠ when one has a problem); a rule linked to, or added, opens unfolded.
+- **Variations**: the variations with their keys, the fallback in the code (by value for a boolean or an enum, by
+  index otherwise), and the off variation: what everyone gets while the flag is off.
 - **Experiments**: the experiments of the feature, by rule when a rule links here.
 - **Context**: the attributes rules can use, as the code publishes them.
 - **History**: not implemented yet.
@@ -252,6 +278,26 @@ no server and no JSON:
 - `set(Layout, "grid", "bob")` sets it for the contexts with those keys;
 - `clear(NewCheckout)` returns the feature to its fallback.
 
+### Evaluation hooks
+
+Hooks run around every evaluation of a `FeatureService`: to log, count or trace evaluations, or to record them in
+your own pipeline. They are given to its layer, `FeatureServiceLive.layer[ShopFeatures, RequestInfo](hook1, hook2)`
+(or `withAnalytics(...)`), and are shaped as OpenFeature's hooks, so that OpenFeature hooks can later run on them:
+
+- `before`, in the order given; then, in reverse order, `after` (a variation was served) or `error` (the fallback
+  was, with its `ErrorKind`); then `finallyAfter`, always, with what was served;
+- each gets a `HookContext`: the feature, its variation type, its fallback, the provider, and, computed only when a
+  hook reads them, the context's `attributes` by `kind.name` and its `targetingKey` (the single key attribute);
+  `json(value)` gives a value as the server has it;
+- a hook cannot change the context or the result, and a hook that fails is logged and skipped: the evaluation
+  goes on.
+
+```scala
+val logged = EvaluationHook.onEvaluation((c, d) => ZIO.logInfo(s"${c.feature}: ${d.variant} (${d.reason})"))
+```
+
+With no hooks, evaluation does nothing more than before.
+
 ## API
 
 Features, flags, segments and metadata belong to a project in an environment, under
@@ -268,12 +314,13 @@ Features, flags, segments and metadata belong to a project in an environment, un
 | `GET …/features/{name}` | One feature, with its settings (description, tags, links) |
 | `PUT …/features/{name}/settings` | `{description, tags, links: [{title, url}]}`: what people say of a feature, for all the environments of the project |
 | `POST …/features/{name}/check-rule` | `{rule}` → `{errors}`. Used for live rule checks in the UI |
-| `POST …/features/{name}/evaluate` | `{flag, context}` → `{variation, value, reason, ruleIndex, inExperiment}`: a preview |
+| `POST …/features/{name}/evaluate` | `{flag, context}` → `{variation, variant, value, reason, ruleIndex, inExperiment}`: a preview (`variation`: its index, `variant`: its key) |
 | `PUT …/flags/{name}` | Saves a flag after checking it with `FlagChecker`. Invalid flags get a 400 with `{errors}` |
 | `DELETE …/flags/{name}`, `DELETE …/features/{name}` | Deletes a flag, or a feature together with its flag |
 | `GET …/segments`, `PUT/DELETE …/segments/{name}` | Segments. A segment that a flag uses cannot be deleted |
 | `GET …/experiments[?feature=…]`, `GET …/experiments/{id}` | Experiments, with their iterations |
 | `POST …/features/{name}/experiments` | Starts one on a rule: `{rule, name, hypothesis, metrics, control, continue}` |
+| `GET …/experiments/{id}/results/all?iteration=&metrics=A,B` | The results of an iteration by several metrics (by default the experiment's own), in one query: what its page reads. A stopped iteration's are kept in memory once late events are in (10 minutes after its stop) |
 | `POST …/experiments/{id}/stop`, `PUT …/experiments/{id}` | Stops one (`{winner, serveWinner}`), or edits its name, hypothesis and metrics |
 | `GET …/experiments/{id}/results?iteration=&metric=` | The results of an iteration (by default the last) by a metric (by default the primary one) |
 | `GET /api/events` | Server-Sent Events for the UI: `event: change` with `{project, environment}`, `event: projects`, `event: environments` |

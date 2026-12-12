@@ -43,6 +43,6 @@ object TrafficMain extends ZIOAppDefault:
       RemoteFlags.layer[ShopFeatures, RequestInfo](RemoteConfig(baseUrl = baseUrl, project = ShopManifest.project, environment = environment)),
       FlagCache.none,
       Analytics.http(baseUrl, AnalyticsConfig(ShopManifest.project, environment, service = "shop-traffic", maxBatch = 1000, capacity = 50000)),
-      FeatureServiceLive.withAnalytics[ShopFeatures, RequestInfo],
+      FeatureServiceLive.withAnalytics[ShopFeatures, RequestInfo](),
       Metrics.layer[ShopMetrics]
     )

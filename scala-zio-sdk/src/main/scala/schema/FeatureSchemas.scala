@@ -56,6 +56,24 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
 
   def descriptionsJson: String = descriptions.toJsonPretty
 
+  private lazy val keyFields: Vector[Option[String]] =
+    descriptions.toVector.map(_.fields.filter(_.key) match
+      case List(key) => Some(key.qualifiedName)
+      case _         => None
+    )
+
+  /** The single key attribute (`kind.name`) of the case with this index, if it has exactly one. */
+  def keyField(index: Int): Option[String] = keyFields(index)
+
+  /** The type of the variations of the case with this index. */
+  def variationType(index: Int): VariationType[Any] = cases(index).variationType
+
+  /** The values of the context of an evaluation (the checked values plus the ambient context's), by field
+    * (`kind.name`): what hooks see. */
+  def contextValues(index: Int, values: List[(String, Any)], context: C): Map[String, Any] =
+    val all = (values ++ ambientGetters.map((name, get) => name -> get(context))).toMap
+    schema(index).fields.map(field => field.qualifiedName -> all.getOrElse(field.qualifiedName, null)).toMap
+
   /** Parses, type-checks and compiles a rule of the feature case with this index. */
   def compile(index: Int, rule: String, segments: List[Segment] = Nil): Either[String, CompiledPredicate] =
     for
@@ -76,13 +94,16 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
                 }
       variations <- collect(decoded)
       rules <- collect(checked.rules.zipWithIndex.map { case ((rule, served), i) =>
-                 Try(ExprCompiler(schema(index)).compile(ExprBuilder.toExpr(rule, schema(index)))).toEither
+                 // A rule turned off keeps its place (rule indexes and ids stay) and matches nothing
+                 if checked.disabled(i) then Right(predicate.CompiledPredicate.Never -> serve(index, served))
+                 else Try(ExprCompiler(schema(index)).compile(ExprBuilder.toExpr(rule, schema(index)))).toEither
                    .left.map(e => s"Rule ${i + 1}: ${e.getMessage}")
                    .map(_ -> serve(index, served))
                })
     yield index -> CompiledFlag(
       checked.on,
       variations.toVector,
+      checked.keys.toVector,
       rules.toVector,
       serve(index, checked.fallthrough),
       checked.offVariation,
