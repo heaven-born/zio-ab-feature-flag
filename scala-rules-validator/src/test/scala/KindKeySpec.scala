@@ -1,5 +1,6 @@
 package org.bvakulenko.abff.rules
 
+import io.github.iltotore.iron.autoRefine
 import zio.json.ast.Json
 import org.bvakulenko.abff.rules.TestSyntax.given
 import scala.language.implicitConversions
@@ -15,7 +16,7 @@ object KindKeySpec extends ZIOSpecDefault:
 
   def spec: Spec[Any, Nothing] = suite("KindKey")(
     test("a feature marking the declared key passes") {
-      assertTrue(KindKey.checkFeatures(List(feature(FieldDescriptor("customer", "id", "int", key = true))), keys).isEmpty)
+      assertTrue(FeatureDescription.check(feature(FieldDescriptor("customer", "id", "int", key = true)), keys).isEmpty)
     },
     test("another key, its type, a key of a kind declaring none, or the key unmarked are refused") {
       val errors = List(
@@ -23,7 +24,7 @@ object KindKeySpec extends ZIOSpecDefault:
         FieldDescriptor("customer", "id", "string", key = true),
         FieldDescriptor("order", "id", "string", key = true),
         FieldDescriptor("customer", "id", "int")
-      ).map(f => KindKey.checkFeatures(List(feature(f)), keys))
+      ).map(f => FeatureDescription.check(feature(f), keys))
       assertTrue(errors.forall(_.size == 1))
     },
     test("a segment lists keys of its kind's type, and needs a key") {
@@ -46,7 +47,7 @@ object KindKeySpec extends ZIOSpecDefault:
     test("a description is checked: its fallback, enum values and fields") {
       val bad = FeatureDescription(FeatureName("Look"), VariationDescription("enum", Json.Str("Blue"), List("Light", "Light")),
         List(FieldDescriptor("customer", "id", "string"), FieldDescriptor("customer", "id", "string")))
-      assertTrue(FeatureDescription.check(bad).size == 3, FeatureDescription.check(feature(FieldDescriptor("customer", "id", "int", key = true))).isEmpty)
+      assertTrue(FeatureDescription.check(bad, keys).size == 3, FeatureDescription.check(feature(FieldDescriptor("customer", "id", "int", key = true)), keys).isEmpty)
     },
     test("targets list values of their attribute's type") {
       val f = feature(FieldDescriptor("customer", "id", "int", key = true))

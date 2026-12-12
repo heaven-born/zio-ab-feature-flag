@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, KindName, MetricBetter, MetricDescription, MetricName, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef, VariantKey}
+import org.bvakulenko.abff.rules.{Rules, Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, KindName, MetricBetter, MetricDescription, MetricName, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef, VariantKey}
 import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{IO, Task, ZIO, ZLayer}
 
@@ -137,6 +137,21 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
   private final case class Defined(description: MetricDescription, better: MetricBetter, createdAt: String, project: Option[String], sources: List[String]):
     def name: MetricName = description.metric
     def scope: MetricScope = if project.isEmpty then MetricScope.Global else MetricScope.Local
+    def definition: MetricDefinition = MetricDefinition(description, project, sources)
+
+  /** What the rules of metrics are checked with (MetricRules). */
+  private def catalog: Task[MetricCatalog] =
+    for
+      kinds <- flags.kinds
+      gs <- globals
+      ls <- locals(None)
+      projects <- flags.projects
+      strict <- settings.map(_.strictMetrics)
+    yield MetricCatalog(kinds.filter(_.defined).map(k => k.name -> k).toMap, gs.map(_.definition), ls.map(_.definition), projects.map(_.value).toSet, strict)
+
+  private def holds[A](rules: Rules[(MetricCatalog, A)], c: MetricCatalog, a: A, where: String = ""): IO[ApiError, Unit] =
+    val errors = rules.check(c -> a, where)
+    ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors))).unit
 
   /** A definition as stored (checked when written: a bad one is a broken database). */
   private def stored(name: String, kind: String, value: String, better: String): (MetricDescription, MetricBetter) =
@@ -209,34 +224,14 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
     * nothing; records that the project publishes them in the environment. */
   def publishMetrics(project: ProjectName, environment: EnvironmentName, publication: MetricPublication): IO[ApiError | Throwable, Unit] =
     val metrics = publication.metrics
-    val invalid = metrics.groupBy(_.metric).collect { case (name, all) if all.distinct.size > 1 => s"Metric $name is published twice, differently" }
-    def differs(m: MetricDescription, d: MetricDescription, where: String) =
-      Option.when(d.unitKind != m.unitKind || d.value != m.value)(
-        s"Metric ${m.metric} is defined $where as ${d.value} on ${d.unitKind}, not ${m.value} on ${m.unitKind}: rename it in the code, or fix the definition"
-      )
+    val published = MetricRules.Publication(project.value, metrics)
     for
       _ <- flags.existing(project, environment)
-      unknownKinds <- flags.undefinedKinds(metrics.map(m => m.unitKind -> s"metric ${m.metric}"))
-      unkeyed <- flags.unkeyedKinds(metrics.map(m => m.unitKind -> s"metric ${m.metric}"))
-      _ <- ZIO.when(invalid.nonEmpty || unknownKinds.nonEmpty || unkeyed.nonEmpty)(ZIO.fail(ApiError.Invalid(invalid.toList ++ unknownKinds ++ unkeyed)))
-      global <- globals.map(_.map(d => d.name -> d).toMap)
-      local <- locals(Some(project)).map(_.map(d => d.name -> d).toMap)
-      strict <- settings.map(_.strictMetrics)
-      problems = metrics.flatMap { m =>
-                   global.get(m.metric) match
-                     case Some(g) =>
-                       differs(m, g.description, "in the organization (a global metric)").toList ++
-                         Option.when(!g.sources.contains(project.value))(
-                           s"Metric ${m.metric} is a global metric, and $project is not one of its sources " +
-                             s"(${if g.sources.isEmpty then "none yet" else g.sources.mkString(", ")}): add it in Organization → Global metrics, or rename the metric"
-                         )
-                     case None => local.get(m.metric).flatMap(l => differs(m, l.description, s"in $project"))
-                 }
-      _ <- ZIO.when(problems.nonEmpty)(ZIO.fail(ApiError.Conflict(problems)))
-      fresh = metrics.filterNot(m => global.contains(m.metric) || local.contains(m.metric)).distinct
-      _ <- ZIO.when(strict && fresh.nonEmpty)(ZIO.fail(ApiError.Invalid(fresh.map(m =>
-             s"Metric ${m.metric} is not defined, and only defined metrics may be published (strict): define it in the Metrics of $project first"
-           ))))
+      c <- catalog
+      conflicts = MetricRules.publicationConflicts.check(c -> published)
+      _ <- ZIO.when(conflicts.nonEmpty)(ZIO.fail(ApiError.Conflict(conflicts)))
+      _ <- holds(MetricRules.publication, c, published)
+      fresh = metrics.filter(m => c.global(m.metric).isEmpty && c.local(project.value, m.metric).isEmpty).distinct
       _ <- db.transaction { c =>
              val define = c.prepareStatement(
                "insert into project_metrics (project, name, unit_kind, value_type) values (?, ?, ?, ?) on conflict do nothing"
@@ -267,28 +262,13 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
            )
     yield ()
 
-  private def checkDefinition(name: MetricName, unitKind: KindName): IO[ApiError | Throwable, Unit] =
-    for
-      unknownKinds <- flags.undefinedKinds(List(unitKind -> s"metric $name"))
-      unkeyed <- flags.unkeyedKinds(List(unitKind -> s"metric $name"))
-      _ <- ZIO.when(unknownKinds.nonEmpty || unkeyed.nonEmpty)(ZIO.fail(ApiError.Invalid(unknownKinds ++ unkeyed)))
-    yield ()
-
-  private def fixed(existing: Option[Defined], unitKind: KindName, value: MetricValueType): IO[ApiError, Unit] =
-    ZIO.foreachDiscard(existing.map(_.description).filter(d => d.unitKind != unitKind || d.value != value))(d =>
-      ZIO.fail(ApiError.Invalid(List(s"Metric ${d.metric} is ${d.value} on ${d.unitKind}: its unit kind and value type are fixed once defined")))
-    )
-
   /** Defines a local metric of the project (from the UI or a script), or sets which way it improves. */
   def defineLocal(project: ProjectName, environment: EnvironmentName, name: MetricName, d: LocalMetricDefinition): IO[ApiError | Throwable, List[MetricView]] =
     for
       _ <- flags.existing(project, environment)
-      _ <- checkDefinition(name, d.unitKind)
-      _ <- globals.flatMap(gs => ZIO.foreachDiscard(gs.find(_.name == name))(_ =>
-             ZIO.fail(ApiError.Invalid(List(s"$name is a global metric: a project cannot have a local one of that name")))
-           ))
-      existing <- locals(Some(project)).map(_.find(_.name == name))
-      _ <- fixed(existing, d.unitKind, d.value)
+      c <- catalog
+      _ <- holds(MetricRules.local, c, MetricRules.Local(project.value, MetricDescription(name, d.unitKind, d.value)), s"Metric $name")
+      existing = c.local(project.value, name)
       _ <- db.transaction { c =>
              val statement = c.prepareStatement(
                """insert into project_metrics (project, name, unit_kind, value_type, better) values (?, ?, ?, ?, ?)
@@ -349,28 +329,13 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
       all <- projectMetrics(project, environment)
     yield all
 
-  /** The kind of a global metric must have global ids: its events of several projects are about the same units. */
-  private def globalKind(name: MetricName, unitKind: KindName): IO[ApiError | Throwable, Unit] =
-    flags.kinds.flatMap { kinds =>
-      ZIO.unless(kinds.exists(k => k.name == unitKind && k.keyScope.contains(KeyScope.Global)))(ZIO.fail(ApiError.Invalid(List(
-        s"Metric $name is measured on $unitKind, a kind without global ids: a global metric needs one (Organization → Contexts), or it stays local"
-      ))))
-    }.unit
-
   /** Defines a global metric, or edits it: which way it improves and its source projects (added or removed: logged). */
   def defineGlobal(name: MetricName, d: GlobalMetricDefinition): IO[ApiError | Throwable, List[MetricView]] =
     val sources = d.sources.map(_.value).distinct.sorted
     for
-      _ <- checkDefinition(name, d.unitKind)
-      _ <- globalKind(name, d.unitKind)
-      known <- flags.projects.map(_.map(_.value).toSet)
-      _ <- ZIO.when(sources.exists(!known(_)))(ZIO.fail(ApiError.Invalid(sources.filterNot(known).map(p => s"There is no project '$p'"))))
-      existing <- globals.map(_.find(_.name == name))
-      clashing <- locals(None).map(_.filter(_.name == name).flatMap(_.project))
-      _ <- ZIO.when(existing.isEmpty && clashing.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
-             s"$name is a local metric of ${clashing.mkString(", ")}: make it global from there instead (its projects become its sources)"
-           ))))
-      _ <- fixed(existing, d.unitKind, d.value)
+      c <- catalog
+      _ <- holds(MetricRules.global, c, MetricRules.Global(MetricDescription(name, d.unitKind, d.value), sources), s"Metric $name")
+      existing = c.global(name)
       _ <- db.transaction { c =>
              val statement = c.prepareStatement(
                """insert into metrics (name, unit_kind, value_type, better) values (?, ?, ?, ?)
@@ -426,14 +391,9 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
     for
       same <- locals(None).map(_.filter(_.name == name))
       _ <- ZIO.when(same.isEmpty)(ZIO.fail(ApiError.NotFound(s"No local metric '$name'")))
-      _ <- globals.flatMap(gs => ZIO.foreachDiscard(gs.find(_.name == name))(_ => ZIO.fail(ApiError.Invalid(List(s"$name is global already")))))
-      definitions = same.groupBy(d => (d.description.unitKind, d.description.value))
-      _ <- ZIO.when(definitions.size > 1)(ZIO.fail(ApiError.Invalid(List(
-             s"The local metrics $name differ: " + same.map(d => s"${d.project.get}: ${d.description.value} on ${d.description.unitKind}").mkString(", ") +
-               ". Make them alike first (rename one in its code)"
-           ))))
+      c <- catalog
+      _ <- holds(MetricRules.promotion, c, name, s"Metric $name")
       first = same.head
-      _ <- globalKind(name, first.description.unitKind)
       better = if same.exists(_.better == MetricBetter.Lower) then MetricBetter.Lower else MetricBetter.Higher
       projects = same.flatMap(_.project).distinct.sorted
       _ <- db.transaction { c =>

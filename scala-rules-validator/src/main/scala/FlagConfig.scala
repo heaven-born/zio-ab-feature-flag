@@ -1,5 +1,8 @@
 package org.bvakulenko.abff.rules
 
+import io.github.iltotore.iron.*
+import io.github.iltotore.iron.constraint.numeric.Interval
+import io.github.iltotore.iron.zioJson.given
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.json.ast.Json
 
@@ -125,13 +128,40 @@ final case class Rollout(
     control.orElse(weights.find(_.weight > 0).orElse(weights.headOption).map(_.variation))
 
 object Rollout:
-  // An experiment's start is only ever set on an experiment (FlagConfig.withExperimentStarts)
-  given JsonCodec[Rollout] = DeriveJsonCodec.gen[Rollout].transformOrFail(
-    r => Either.cond(r.experiment || r.startedAt.isEmpty, r, "a rollout that is not an experiment has no start (startedAt)"),
-    identity
+  given JsonCodec[Rollout] = DeriveJsonCodec.gen
+
+  /** The rules of a rollout on its own (a weight is 0 to 100%: its type). With its flag: FlagConfig.rules. */
+  val rules: Rules[Rollout] = Rules(
+    Rule.that("it has weights")(_.weights.nonEmpty),
+    Rule.forEach("the weights sum to 100%") { r =>
+      val total = r.weights.map(_.weight.toLong).sum
+      Option.when(r.weights.nonEmpty && total != Bucketing.TotalWeight)(s"they sum to ${percent(total)}")
+    },
+    Rule.forEach("a variation has one weight")(
+      _.weights.groupBy(_.variation).collect { case (v, ws) if ws.size > 1 => s"'${v.value}' has ${ws.size}" }
+    ),
+    Rule.forEach("the control has a share")(r =>
+      r.control.filterNot(c => r.weights.exists(w => w.variation == c && w.weight > 0)).map(c => s"'${c.value}' has none")
+    ),
+    // Set by the server, from when the experiment started: FlagConfig.withExperimentStarts
+    Rule.that("only an experiment has a start")(r => r.experiment || r.startedAt.isEmpty)
   )
 
-final case class WeightedVariation(variation: VariantKey, weight: Int) derives CanEqual
+  private def percent(weight: Long): String =
+    BigDecimal(weight * 100) / Bucketing.TotalWeight match
+      case p if p.isWhole => s"${p.toLong}%"
+      case p              => s"$p%"
+
+/** A share of a rollout, in thousandths of a percent: 0 to 100000 (100%), so 12.5% is 12500. */
+type Weight = Int :| Interval.Closed[0, 100000]
+
+object Weight:
+  /** A weight computed at run time (a literal is checked when it compiles: `val w: Weight = 50000`). */
+  def apply(thousandths: Int): Either[String, Weight] = thousandths.refineEither[Interval.Closed[0, 100000]]
+  /** For computed weights known to fit (shares of 100000). */
+  def unsafe(thousandths: Int): Weight = thousandths.refineUnsafe[Interval.Closed[0, 100000]]
+
+final case class WeightedVariation(variation: VariantKey, weight: Weight) derives CanEqual
 
 object WeightedVariation:
   given JsonCodec[WeightedVariation] = DeriveJsonCodec.gen
@@ -196,8 +226,92 @@ final case class FlagConfig(
   def indexOf(key: VariantKey): Option[Int] = Some(variations.indexWhere(_.key == key)).filter(_ >= 0)
   def variation(key: VariantKey): Option[Variation] = variations.find(_.key == key)
 
+  /** What the flag serves, where: "Rule 1" (its rules, from 1), "Fallthrough". */
+  def serves: List[(String, Serve)] =
+    rules.zipWithIndex.map((r, i) => s"Rule ${i + 1}" -> r.serve) :+ ("Fallthrough" -> fallthrough)
+
+  /** Its rollouts, where: "Rule 1 rollout". */
+  def rollouts: List[(String, Rollout)] = serves.collect { case (where, Serve.Percentage(r)) => s"$where rollout" -> r }
+
+  /** Every variation the flag names, where: the off variation, targets, rules, the weights of rollouts. */
+  def references: List[(String, VariantKey)] =
+    ("Off variation" -> offVariation) ::
+      targets.zipWithIndex.map((t, i) => s"Target ${i + 1}" -> t.variation) ++
+      serves.flatMap {
+        case (where, Serve.Fixed(key))         => List(where -> key)
+        case (where, Serve.Percentage(rollout)) =>
+          rollout.weights.zipWithIndex.map((w, i) => s"$where rollout weight $i" -> w.variation)
+      }
+
+/** What a flag is checked with: the feature it is for (as its code describes it), and the segments of its
+  * environment, which its rules may use. */
+final case class FlagContext(feature: FeatureDescription, segments: List[Segment] = Nil)
+
 object FlagConfig:
   given JsonCodec[FlagConfig] = DeriveJsonCodec.gen
+
+  /** The rules of a flag on its own. */
+  val rules: Rules[FlagConfig] = Rules(
+    Rule.that("a flag has a variation")(_.variations.nonEmpty),
+    Rule.forEach("its variations have distinct keys")(
+      _.variations.groupBy(_.key).collect { case (key, same) if same.size > 1 => s"'${key.value}' is the key of ${same.size}" }
+    ),
+    Rule.forEachIn("what it names is one of its variations")(f =>
+      f.references.collect { case (where, key) if f.variation(key).isEmpty => where -> s"no variation '${key.value}'" }
+    ),
+    Rule.within[FlagConfig, Rollout](_.rollouts)(Rollout.rules)
+  )
+
+  /** The rules of a flag with its feature: what it serves, who it targets and its conditions fit what the code
+    * describes. */
+  val rulesWith: Rules[(FlagContext, FlagConfig)] = Rules(
+    Rule.forEach("it is the flag of the feature") { (c, f) =>
+      Option.when(f.feature != c.feature.feature)(s"it is for '${f.feature}', not '${c.feature.feature}'")
+    },
+    Rule.forEachIn("a variation is a value of the feature's type") { (c, f) =>
+      val described = c.feature.variation
+      f.variations.zipWithIndex.flatMap { (v, i) =>
+        VariationTypeName.fits(described.`type`, v.value, described.values).left.toOption
+          .map(e => s"Variation $i (${described.`type`})" -> e)
+      }
+    },
+    Rule.forEachIn("a rollout buckets by a string or int field") { (c, f) =>
+      f.rollouts.flatMap((where, r) => FlagChecker.keyLike(c.feature, r.bucketBy, "bucketBy").left.toOption.map(where -> _))
+    },
+    // Metric events identify a unit by the key of its kind: an experiment bucketing by another field would never join
+    Rule.forEachIn("an experiment splits units by the key of their kind (metrics identify units by it)") { (c, f) =>
+      f.rollouts.filter(_._2.experiment).flatMap { (where, r) =>
+        FlagChecker.keyLike(c.feature, r.bucketBy, "bucketBy").toOption.filterNot(_.key).map { field =>
+          val key = c.feature.fields.find(k => k.kind == field.kind && k.key)
+          where -> (s"not by ${field.qualifiedName}: " + key.fold(s"${field.kind} has no key here")(k => s"bucket by ${k.qualifiedName}"))
+        }
+      }
+    },
+    Rule.forEachIn("a target lists values of a string or int field") { (c, f) =>
+      f.targets.zipWithIndex.flatMap { (t, i) =>
+        val where = s"Target ${i + 1}"
+        FlagChecker.keyLike(c.feature, t.attribute, "attribute") match
+          case Left(e) => List(where -> e)
+          case Right(field) =>
+            Option.when(t.values.exists(_.trim.isEmpty))(where -> "empty values").toList ++
+              KindKey.misfits(field.`type`, t.values.filter(_.trim.nonEmpty)).map(m => where -> s"$m, as ${field.qualifiedName}")
+      }
+    },
+    Rule.forEach("a value is in the targets of one variation") { (c, f) =>
+      f.targets.flatMap(t => FlagChecker.keyLike(c.feature, t.attribute, "attribute").toOption.map(field => (field, t)))
+        .groupBy(_._1).toList.flatMap { (field, targets) =>
+          targets.flatMap((_, t) => t.values.map(_ -> t.variation)).groupMap(_._1)(_._2).collect {
+            case (value, keys) if keys.distinct.size > 1 =>
+              s"${field.qualifiedName} '$value' is in the targets of ${keys.distinct.map(k => s"'${k.value}'").sorted.mkString(" and ")}"
+          }
+        }
+    },
+    Rule.forEachIn("a rule's condition fits the feature's context") { (c, f) =>
+      f.rules.zipWithIndex.flatMap { (r, i) =>
+        TypeChecker.check(r.rule, c.feature, c.segments).left.toOption.map(e => s"Rule ${i + 1} '${r.rule}'" -> e)
+      }
+    }
+  )
 
   /** The flag with an id on every rule: rules without one, or with the id of an earlier rule (a copy), get a new one. */
   def withRuleIds(config: FlagConfig, newId: () => RuleId = () => RuleId.random()): FlagConfig =
@@ -231,7 +345,7 @@ object FlagConfig:
     )
 
 /** A share of a checked rollout: the variation by its index in CheckedFlag.variations. */
-final case class CheckedWeight(variation: VariationIndex, weight: Int) derives CanEqual
+final case class CheckedWeight(variation: VariationIndex, weight: Weight) derives CanEqual
 
 /** A checked Serve: a variation (its index in CheckedFlag.variations), or a rollout whose field is resolved and whose
   * weights are valid. */
@@ -283,6 +397,8 @@ object Bucketing:
 
 /** Checks a whole flag against the description of its feature: what a server does before it stores a flag
   * from the UI, and the SDK before it compiles one. Reports every problem, not only the first. */
+/** Checks a flag against its rules (FlagConfig.rules, FlagConfig.rulesWith), and gives it checked: with its fields
+  * resolved, its conditions parsed and its variations by index, as the SDK evaluates it. */
 object FlagChecker:
 
   def check(config: FlagConfig, feature: FeatureDescription): Either[List[String], CheckedFlag] =
@@ -290,124 +406,37 @@ object FlagChecker:
 
   /** With the segments of the flag's environment, which its rules may use. */
   def check(config: FlagConfig, feature: FeatureDescription, segments: List[Segment]): Either[List[String], CheckedFlag] =
-    val variationType = feature.variation.`type`
+    val errors = FlagConfig.rules.check(config) ++ FlagConfig.rulesWith.check(FlagContext(feature, segments) -> config)
+    if errors.nonEmpty then Left(errors) else Right(checked(config, feature, segments))
 
+  /** The flag checked: every rule holds, so every field resolves, every key names a variation, every condition parses. */
+  private def checked(config: FlagConfig, feature: FeatureDescription, segments: List[Segment]): CheckedFlag =
+    def ok[A](e: Either[Any, A]): A = e.fold(e => throw IllegalStateException(s"A flag that holds its rules: $e"), identity)
     val indexes = config.variations.map(_.key).zipWithIndex.map((key, i) => key -> VariationIndex(i)).toMap
+    def serve(value: Serve): CheckedServe = value match
+      case Serve.Fixed(key) => CheckedServe.Fixed(indexes(key))
+      case Serve.Percentage(r) =>
+        CheckedServe.Percentage(ok(keyLike(feature, r.bucketBy, "bucketBy")), r.weights.map(w => CheckedWeight(indexes(w.variation), w.weight)), r.seed, r.experiment)
+    CheckedFlag(
+      config.on,
+      config.variations.map(_.value),
+      config.variations.map(_.key),
+      config.rules.map(r => ok(TypeChecker.check(r.rule, feature, segments)) -> serve(r.serve)),
+      serve(config.fallthrough),
+      indexes(config.offVariation),
+      config.targets.map(t => CheckedTarget(indexes(t.variation), ok(keyLike(feature, t.attribute, "attribute")), t.values.toSet)),
+      config.rules.zipWithIndex.collect { case (r, i) if r.disabled => i }.toSet
+    )
 
-    def variation(key: VariantKey, what: String): Either[List[String], VariationIndex] =
-      indexes.get(key).toRight(List(s"$what: no variation '${key.value}'"))
-
-    def serve(value: Serve, what: String): Either[List[String], CheckedServe] =
-      value match
-        case Serve.Fixed(key)         => variation(key, what).map(CheckedServe.Fixed(_))
-        case Serve.Percentage(rollout) => checkRollout(rollout, s"$what rollout")
-
-    /** A string or int field: given, or the feature's single key attribute. */
-    def keyLike(named: Option[String], what: String, purpose: String): Either[String, FieldDescriptor] =
-      val field = named match
-        case Some(name) =>
-          FieldDescriptor.resolve(name, feature.fields)(_.kind.value, _.name).left.map(e => s"$what: $e")
-        case None =>
-          feature.fields.filter(_.key) match
-            case List(key) => Right(key)
-            case Nil       => Left(s"$what: no $purpose, and the feature has no key attribute")
-            case keys =>
-              Left(s"$what: no $purpose, and the feature has several key attributes: ${keys.map(_.qualifiedName).mkString(", ")}")
-      field.flatMap { f =>
-        if KindKey.Type.of(f.`type`).nonEmpty then Right(f)
-        else Left(s"$what: ${f.qualifiedName} is ${f.`type`}, not string or int")
-      }
-
-    def checkRollout(rollout: Rollout, what: String): Either[List[String], CheckedServe] =
-      val field = keyLike(rollout.bucketBy, what, "bucketBy")
-      val fieldErrors = field.left.toOption.toList
-      val weightErrors =
-        if rollout.weights.isEmpty then List(s"$what: no weights")
-        else
-          rollout.weights.zipWithIndex.flatMap { (w, i) =>
-            variation(w.variation, s"$what weight $i").left.toOption.toList.flatten ++
-              (if w.weight < 0 then List(s"$what weight $i: negative weight ${w.weight}") else Nil)
-          } ++ {
-            val total = rollout.weights.map(_.weight.toLong).sum
-            if total == Bucketing.TotalWeight then Nil
-            else List(s"$what: weights sum to $total, not ${Bucketing.TotalWeight} (100%)")
-          }
-      val controlErrors = rollout.control.toList.flatMap { c =>
-        if !rollout.weights.exists(w => w.variation == c && w.weight > 0) then
-          List(s"$what: the control, variation '${c.value}', has no share of the rollout")
-        else Nil
-      }
-      // Metric events identify a unit by the key of its kind: an experiment bucketing by another field would never join
-      val unitErrors = field.toOption.filter(f => rollout.experiment && !f.key).map { f =>
-        val key = feature.fields.find(k => k.kind == f.kind && k.key)
-        s"$what: an experiment splits units by the key of their kind (metrics identify units by it), not by ${f.qualifiedName}: " +
-          key.fold(s"${f.kind} has no key here")(k => s"bucket by ${k.qualifiedName}")
-      }.toList
-      val duplicateErrors = rollout.weights.groupBy(_.variation).collect {
-        case (v, ws) if ws.size > 1 => s"$what: variation '${v.value}' has several weights"
-      }.toList
-      val errors = fieldErrors ++ weightErrors ++ controlErrors ++ unitErrors ++ duplicateErrors
-      if errors.nonEmpty then Left(errors)
-      else
-        val weights = rollout.weights.map(w => CheckedWeight(indexes(w.variation), w.weight))
-        Right(CheckedServe.Percentage(field.toOption.get, weights, rollout.seed, rollout.experiment))
-
-    val featureErrors =
-      if config.feature == feature.feature then Nil
-      else List(s"The flag is for '${config.feature}', not '${feature.feature}'")
-
-    val variationErrors =
-      if config.variations.isEmpty then List("A flag needs at least one variation")
-      else
-        config.variations.zipWithIndex.flatMap { (v, index) =>
-          VariationTypeName.fits(variationType, v.value, feature.variation.values).left.toOption
-            .map(e => s"Variation $index ($variationType): $e")
-        } ++ config.variations.groupBy(_.key).collect {
-          case (key, same) if same.size > 1 => s"Several variations have the key '${key.value}'"
-        }
-
-    val targets = config.targets.zipWithIndex.map { (target, index) =>
-      val what = s"Target ${index + 1}"
-      val field = keyLike(target.attribute, what, "attribute").left.map(List(_))
-      val served = variation(target.variation, what)
-      val misfits = field.toOption.flatMap(f => KindKey.misfits(f.`type`, target.values.filter(_.trim.nonEmpty)).map(m => s"$what: $m, as ${f.qualifiedName}"))
-      val errors = served.left.toOption.toList.flatten ++
-        Option.when(target.values.exists(_.trim.isEmpty))(s"$what: empty values").toList ++ misfits.toList
-      field.flatMap(f => if errors.isEmpty then Right(CheckedTarget(served.toOption.get, f, target.values.toSet)) else Left(errors))
+  /** A string or int field: the named one, or the feature's single key attribute. `purpose`: what names it. */
+  private[rules] def keyLike(feature: FeatureDescription, named: Option[String], purpose: String): Either[String, FieldDescriptor] =
+    val field = named match
+      case Some(name) => FieldDescriptor.resolve(name, feature.fields)(_.kind.value, _.name)
+      case None =>
+        feature.fields.filter(_.key) match
+          case List(key) => Right(key)
+          case Nil       => Left(s"no $purpose, and the feature has no key attribute")
+          case keys      => Left(s"no $purpose, and the feature has several key attributes: ${keys.map(_.qualifiedName).mkString(", ")}")
+    field.flatMap { f =>
+      if KindKey.Type.of(f.`type`).nonEmpty then Right(f) else Left(s"${f.qualifiedName} is ${f.`type`}, not string or int")
     }
-    val checkedTargets = targets.collect { case Right(t) => t }
-    val targetConflicts = checkedTargets.groupBy(_.field).toList.flatMap { (field, sameField) =>
-      sameField.flatMap(t => t.values.map(_ -> t.variation)).groupMap(_._1)(_._2).collect {
-        case (value, variations) if variations.distinct.size > 1 =>
-          s"Targets: ${field.qualifiedName} '$value' is in the targets of variations ${variations.distinct.sorted.map(i => s"'${config.variations(i.value).key.value}'").mkString(" and ")}"
-      }
-    }
-
-    val rules = config.rules.zipWithIndex.map { (flagRule, index) =>
-      val checked = TypeChecker.check(flagRule.rule, feature, segments).left.map(e => List(s"Rule ${index + 1} '${flagRule.rule}': $e"))
-      val served = serve(flagRule.serve, s"Rule ${index + 1}")
-      (checked, served) match
-        case (Right(rule), Right(s)) => Right(rule -> s)
-        case _                       => Left(checked.left.toOption.toList.flatten ++ served.left.toOption.toList.flatten)
-    }
-    val fallthrough = serve(config.fallthrough, "Fallthrough")
-
-    val errors =
-      featureErrors ++ variationErrors ++ targets.flatMap(_.left.toOption.toList.flatten) ++ targetConflicts ++
-        rules.flatMap(_.left.toOption.toList.flatten) ++
-        fallthrough.left.toOption.toList.flatten ++ variation(config.offVariation, "Off variation").left.toOption.toList.flatten
-
-    if errors.nonEmpty then Left(errors)
-    else
-      Right(
-        CheckedFlag(
-          config.on,
-          config.variations.map(_.value),
-          config.variations.map(_.key),
-          rules.collect { case Right(r) => r },
-          fallthrough.toOption.get,
-          indexes(config.offVariation),
-          checkedTargets,
-          config.rules.zipWithIndex.collect { case (r, i) if r.disabled => i }.toSet
-        )
-      )

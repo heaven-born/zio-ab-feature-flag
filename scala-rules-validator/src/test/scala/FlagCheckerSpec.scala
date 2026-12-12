@@ -1,6 +1,7 @@
 package org.bvakulenko.abff.rules
 
 import zio.json.DecoderOps
+import io.github.iltotore.iron.autoRefine
 import zio.json.ast.Json
 import org.bvakulenko.abff.rules.TestSyntax.given
 import scala.language.implicitConversions
@@ -48,16 +49,16 @@ object FlagCheckerSpec extends ZIOSpecDefault:
       assertTrue(
         FlagChecker.check(bad, feature) == Left(
           List(
-            "Variation 1 (string): Expected String",
-            "Rule 1 'age = \"old\"': Field customer.age (int): Expected Int",
-            "Rule 2: no variation '5'",
-            "Fallthrough: no variation '7'"
+            "Rule 2: what it names is one of its variations (no variation '5')",
+            "Fallthrough: what it names is one of its variations (no variation '7')",
+            "Variation 1 (string): a variation is a value of the feature's type (Expected String)",
+            "Rule 1 'age = \"old\"': a rule's condition fits the feature's context (Field customer.age (int): Expected Int)"
           )
         )
       )
     },
     test("checks rollouts: weights, variations, bucketBy; bucketBy defaults to the key attribute") {
-      def rollout(weights: (Int, Int)*) = Rollout(weights.toList.map((v, w) => WeightedVariation(v, w)))
+      def rollout(weights: (Int, Int)*) = Rollout(weights.toList.map((v, w) => WeightedVariation(v, Weight.unsafe(w))))
       val byKey = good.copy(fallthrough = Serve.rollout(rollout(0 -> 50000, 1 -> 50000)))
       val bad = good.copy(
         rules = List(
@@ -72,15 +73,18 @@ object FlagCheckerSpec extends ZIOSpecDefault:
           Right(CheckedServe.Percentage(feature.fields.head, List(CheckedWeight(VariationIndex(0), 50000), CheckedWeight(VariationIndex(1), 50000)), None, false)),
         FlagChecker.check(bad, feature) == Left(
           List(
-            "Rule 1 rollout weight 1: no variation '3'",
-            "Rule 1 rollout: weights sum to 90000, not 100000 (100%)",
-            "Rule 3 rollout: Unknown field 'nope'",
-            "Rule 4 rollout: the control, variation '1', has no share of the rollout"
+            "Rule 1 rollout weight 1: what it names is one of its variations (no variation '3')",
+            "Rule 1 rollout: the weights sum to 100% (they sum to 90%)",
+            "Rule 4 rollout: the control has a share ('1' has none)",
+            "Rule 3 rollout: a rollout buckets by a string or int field (Unknown field 'nope')"
           )
         ),
         // Serving both, or neither, is not a Serve: its JSON is refused
         """{"variation": "0", "rollout": {"weights": []}}""".fromJson[Serve].isLeft,
         """{}""".fromJson[Serve].isLeft,
+        // A weight is 0 to 100%: its type, checked when the JSON is read
+        """{"weights": [{"variation": "0", "weight": 100001}]}""".fromJson[Rollout].isLeft,
+        """{"weights": [{"variation": "0", "weight": -1}]}""".fromJson[Rollout].isLeft,
         """{"rule": "age > 1"}""".fromJson[FlagRule].isLeft
       )
     },
@@ -96,8 +100,8 @@ object FlagCheckerSpec extends ZIOSpecDefault:
       assertTrue(
         FlagChecker.check(bad, feature) == Left(
           List(
-            "Target 3: no variation '4'",
-            "Targets: customer.id 'bob' is in the targets of variations '0' and '1'"
+            "Target 3: what it names is one of its variations (no variation '4')",
+            "a value is in the targets of one variation (customer.id 'bob' is in the targets of '0' and '1')"
           )
         )
       )

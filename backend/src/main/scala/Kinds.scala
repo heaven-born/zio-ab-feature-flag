@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{KindKey, KindName}
+import org.bvakulenko.abff.rules.{KindKey, KindName, Rule, Rules, Segment}
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** Whose keys a kind of context has: the same ids in every project of the organization (a user signed in everywhere),
@@ -27,6 +27,25 @@ final case class KindEdit(keyScope: KeyScope, description: String = "", key: Opt
 
 object KindEdit:
   given JsonCodec[KindEdit] = DeriveJsonCodec.gen
+
+  /** What an edit is checked with: the kind as defined (none: a new one), the segments of it (project, environment,
+    * segment) and the metrics measured on it. */
+  final case class Context(existing: Option[ContextKindEntry], segments: List[(String, String, Segment)], metrics: List[String])
+
+  val rulesWith: Rules[(Context, KindEdit)] = Rules(
+    Rule.forEach("its key scope is fixed once created (what its keys join with depends on it)")((c, e) =>
+      c.existing.filter(_.keyScope != e.keyScope).map(k => s"it is ${k.keyScope.name}")
+    ),
+    Rule.forEach("its segments list keys of its type (fix them first)")((c, e) =>
+      e.key.toList.flatMap(k => c.segments.flatMap((p, env, s) => KindKey.misfits(k.`type`.field, s.values).map(m => s"segment ${s.name} ($p, $env): $m")))
+    ),
+    Rule.forEach("its key stays while metrics are measured on it (they identify units by it)")((c, e) =>
+      Option.when(e.key.isEmpty && c.existing.flatMap(_.key).nonEmpty && c.metrics.nonEmpty)(c.metrics.mkString(", "))
+    ),
+    Rule.forEach("its key stays while segments list keys of it")((c, e) =>
+      Option.when(e.key.isEmpty && c.existing.flatMap(_.key).nonEmpty && c.segments.nonEmpty)(c.segments.map((p, env, s) => s"${s.name} in $p, $env").mkString("; "))
+    )
+  )
 
 /** Where a kind is used in a project and environment: by how many features (published, still in the code), metrics
   * and segments. */

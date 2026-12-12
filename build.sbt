@@ -4,6 +4,7 @@ ThisBuild / organization := "org.bvakulenko"
 val zioVersion = "2.1.27"
 val zioJsonVersion = "1.1.0"
 val zioSchemaVersion = "1.9.2"
+val ironVersion = "3.4.1"
 
 val zioTest = Seq(
   libraryDependencies ++= Seq(
@@ -55,7 +56,12 @@ lazy val rulesValidator = (project in file("scala-rules-validator"))
     // KindName, does not compile (opaque types are Strings underneath)
     scalacOptions += "-language:strictEquality",
     idePackagePrefix := Some("org.bvakulenko.abff.rules"),
-    libraryDependencies += "dev.zio" %% "zio-json" % zioJsonVersion,
+    libraryDependencies ++= Seq(
+      "dev.zio" %% "zio-json" % zioJsonVersion,
+      // Refined types: the constraints of a value in its type (Weight = Int :| Interval.Closed[0, 100000])
+      "io.github.iltotore" %% "iron" % ironVersion,
+      "io.github.iltotore" %% "iron-zio-json" % ironVersion
+    ),
     zioTest
   )
 

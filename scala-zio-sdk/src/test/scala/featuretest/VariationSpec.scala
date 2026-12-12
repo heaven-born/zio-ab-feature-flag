@@ -3,7 +3,7 @@ package org.bvakulenko.zio.abff.featuretest
 import org.bvakulenko.zio.abff.featuretest.TestSyntax.given
 import scala.language.implicitConversions
 import org.bvakulenko.zio.abff.FeatureName
-import org.bvakulenko.zio.abff.{VariantKey, ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, WeightedVariation}
+import org.bvakulenko.zio.abff.{VariantKey, ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, Weight, WeightedVariation}
 import zio.json.ast.Json
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
@@ -418,7 +418,7 @@ object VariationSpec extends ZIOSpecDefault:
         val schemas = FeatureSchemas[OfferFeatures, RequestContext]
         assertTrue(
           schemas.compileFlag(flag("Layout", List(Json.Str("list"), Json.Bool(true)), FlagRule("age > 1", 3))) ==
-            Left(List("Variation 1 (string): Expected String", "Rule 1: no variation '3'")),
+            Left(List("Rule 1: what it names is one of its variations (no variation '3')", "Variation 1 (string): a variation is a value of the feature's type (Expected String)")),
           schemas.compileFlag(flag("Promo", List(Json.Obj("title" -> Json.Str("x"))))) ==
             Left(List("Variation 0 (json): .discount(missing)")),
           schemas.compileFlag(flag("Nope", List(Json.Str("x")))) == Left(List("Unknown feature 'Nope'"))
@@ -488,7 +488,7 @@ object VariationSpec extends ZIOSpecDefault:
     FlagConfig(FeatureName(feature), on = true, variations, rules.toList, fallthrough = Serve.variation(0), offVariation = 0)
 
   private def split(list: Int, grid: Int): Rollout =
-    Rollout(List(WeightedVariation(0, list), WeightedVariation(1, grid)))
+    Rollout(List(WeightedVariation(0, Weight.unsafe(list)), WeightedVariation(1, Weight.unsafe(grid))))
 
   /** A Layout flag (list, grid) whose fallthrough is the rollout. */
   private def layoutRollout(rollout: Rollout, rules: FlagRule*): FlagConfig =

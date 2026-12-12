@@ -1,5 +1,6 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import io.github.iltotore.iron.autoRefine
 import org.bvakulenko.zio.abff.featuretest.TestSyntax.given
 import scala.language.implicitConversions
 import org.bvakulenko.zio.abff.FeatureName
@@ -132,7 +133,7 @@ object TargetingSpec extends ZIOSpecDefault:
         look.variation.fallback == Json.Str("Light"),
         a == Theme.Dark,
         b == Theme.Light,
-        wrong == Left(List("Variation 1 (enum): Expected one of Light, Dark, Contrast"))
+        wrong == Left(List("Variation 1 (enum): a variation is a value of the feature's type (Expected one of Light, Dark, Contrast)"))
       )
     },
     test("TestFlags set typed values from code, for everyone or by key") {

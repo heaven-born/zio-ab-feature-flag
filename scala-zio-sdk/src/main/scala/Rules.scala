@@ -67,3 +67,5 @@ type VariationIndex = org.bvakulenko.abff.rules.VariationIndex
 val VariationIndex: org.bvakulenko.abff.rules.VariationIndex.type = org.bvakulenko.abff.rules.VariationIndex
 type VariantKey = org.bvakulenko.abff.rules.VariantKey
 val VariantKey: org.bvakulenko.abff.rules.VariantKey.type = org.bvakulenko.abff.rules.VariantKey
+type Weight = org.bvakulenko.abff.rules.Weight
+val Weight: org.bvakulenko.abff.rules.Weight.type = org.bvakulenko.abff.rules.Weight

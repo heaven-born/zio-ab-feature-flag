@@ -1,5 +1,6 @@
 package org.bvakulenko.abff.rules
 
+import io.github.iltotore.iron.autoRefine
 import org.bvakulenko.abff.rules.TestSyntax.given
 import scala.language.implicitConversions
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}

@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldType, FlagConfig, KindKey, KindName, ProjectName, Segment}
+import org.bvakulenko.abff.rules.{AttributeName, EnvironmentName, FeatureDescription, FeatureName, FieldType, FlagConfig, KindKey, KindName, ProjectName, Segment}
 import zio.json.{DecoderOps, EncoderOps}
 import zio.{Task, ZLayer}
 
@@ -170,7 +170,7 @@ final class FlagRepository(db: Db):
           KindName(r.getString(1)),
           KeyScope.parse(r.getString(2)).fold(e => throw IllegalStateException(e), identity),
           r.getString(3),
-          Option(r.getString(4)).map(KindKey(_, keyType(r.getString(5)).getOrElse(throw IllegalStateException(s"Key type ${r.getString(5)}"))))
+          Option(r.getString(4)).map(n => KindKey(AttributeName.unsafe(n), keyType(r.getString(5)).getOrElse(throw IllegalStateException(s"Key type ${r.getString(5)}"))))
         )
       )
     )
@@ -207,7 +207,8 @@ final class FlagRepository(db: Db):
         for
           kind <- KindName.parse(r.getString(1)).toOption
           tpe  <- keyType(r.getString(3))
-        yield kind -> KindKeyUse(KindKey(r.getString(2), tpe), r.getInt(4), r.getArray(5).getArray.asInstanceOf[Array[String]].toList)
+          name <- AttributeName(r.getString(2)).toOption
+        yield kind -> KindKeyUse(KindKey(name, tpe), r.getInt(4), r.getArray(5).getArray.asInstanceOf[Array[String]].toList)
       ).flatten.groupMap(_._1)(_._2)
     }
 

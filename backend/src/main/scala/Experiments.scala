@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, KindName, MetricName, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, VariantKey, Variation, WeightedVariation}
+import org.bvakulenko.abff.rules.{Rule, Rules, EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, KindName, MetricName, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, VariantKey, Variation, WeightedVariation}
 import zio.json.ast.Json
 import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{NonEmptyChunk, Task, ZLayer}
@@ -126,12 +126,25 @@ final case class ExperimentStart(
 object ExperimentStart:
   given JsonCodec[ExperimentStart] = DeriveJsonCodec.gen
 
+  /** A start, with the flag of its feature (none: it has none). */
+  val rulesWith: Rules[(Option[FlagConfig], ExperimentStart)] = Rules(
+    Rule.that("its feature has a flag (save one first)")((flag, _) => flag.nonEmpty),
+    Rule.that("its rule serves a percentage rollout (save one first)")((flag, s) => flag.forall(Experiments.served(_, s.rule).nonEmpty)),
+    Rule.that("no experiment runs on its rule")((flag, s) => !flag.flatMap(Experiments.served(_, s.rule)).exists(_._2.experiment)),
+    Rule.that("a metric judges it")((_, s) => s.metrics.nonEmpty || s.`continue`.nonEmpty)
+  )
+
 /** A request to stop an experiment: the winner, if one is picked, and whether its rule then serves it to everyone
   * there (instead of the rollout). */
 final case class ExperimentStop(winner: Option[VariantKey] = None, serveWinner: Boolean = false) derives CanEqual
 
 object ExperimentStop:
   given JsonCodec[ExperimentStop] = DeriveJsonCodec.gen
+
+  val rulesWith: Rules[(Experiment, ExperimentStop)] = Rules(
+    Rule.that("the experiment is running")((e, _) => e.running),
+    Rule.that("the winner to serve is picked")((_, s) => !s.serveWinner || s.winner.nonEmpty)
+  )
 
 /** `control`: of a running experiment, the variation the others are compared with (its rollout's control). */
 final case class ExperimentEdit(
@@ -143,6 +156,8 @@ final case class ExperimentEdit(
 
 object ExperimentEdit:
   given JsonCodec[ExperimentEdit] = DeriveJsonCodec.gen
+
+  val rules: Rules[ExperimentEdit] = Rules(Rule.that[ExperimentEdit]("an experiment has a name")(_.name.trim.nonEmpty))
 
 /** How the experiments of a flag follow a save of it: what to write. */
 enum ExperimentChange derives CanEqual:

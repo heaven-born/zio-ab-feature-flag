@@ -147,26 +147,11 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
   def saveKind(name: KindName, edit: KindEdit): IO[ApiError | Throwable, List[KindView]] =
     for
       existing <- repository.kinds.map(_.find(_.name == name))
-      _ <- ZIO.foreachDiscard(existing.filter(_.keyScope != edit.keyScope))(k =>
-             ZIO.fail(ApiError.Invalid(List(s"The key scope of '$name' is ${k.keyScope.name}: it is fixed once the kind is created")))
-           )
-      keyErrors = edit.key.toList.flatMap(KindKey.check)
-      _ <- ZIO.when(keyErrors.nonEmpty)(ZIO.fail(ApiError.Invalid(keyErrors)))
-      segments <- edit.key.fold(ZIO.succeed(Nil))(k => repository.segmentsOfKind(name).map(_.flatMap((p, e, s) =>
-                    KindKey.misfits(k.`type`.field, s.values).map(m => s"Segment ${s.name} ($p, $e): $m")
-                  )))
-      _ <- ZIO.when(segments.nonEmpty)(ZIO.fail(ApiError.Invalid(segments.map(_ + s": a key of type ${edit.key.get.`type`} would never match them, fix them first"))))
-      _ <- ZIO.when(edit.key.isEmpty && existing.flatMap(_.key).nonEmpty)(
-             repository.metricsOfKind(name).flatMap(ms => ZIO.when(ms.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
-               s"Metrics are measured on $name (${ms.mkString(", ")}): they identify units by its key, so it cannot be removed"
-             )))))
-           )
-      _ <- ZIO.when(edit.key.isEmpty && existing.flatMap(_.key).nonEmpty)(
-             repository.segmentsOfKind(name).flatMap(ss => ZIO.when(ss.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
-               s"$name has segments (${ss.map((p, e, s) => s"${s.name} in $p, $e").mkString("; ")}): they list keys, so its key cannot be removed"
-             )))))
-           )
-      _ <- repository.saveKind(ContextKindEntry(name, edit.keyScope, edit.description.trim, edit.key.map(k => k.copy(name = k.name.trim))))
+      segments <- repository.segmentsOfKind(name)
+      metrics <- repository.metricsOfKind(name)
+      errors = KindEdit.rulesWith.check(KindEdit.Context(existing, segments, metrics) -> edit, s"Kind $name")
+      _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
+      _ <- repository.saveKind(ContextKindEntry(name, edit.keyScope, edit.description.trim, edit.key))
       _ <- ZIO.logInfo(s"Context kind $name ${if existing.isEmpty then "created" else "edited"}")
       all <- kinds
     yield all
@@ -212,12 +197,9 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     for
       _ <- existing(project, environment)
       _ <- ZIO.when(duplicates.nonEmpty)(ZIO.fail(ApiError.Invalid(List(s"Several features named ${duplicates.mkString(", ")}"))))
-      described = features.flatMap(FeatureDescription.check)
+      keys <- kindKeys
+      described = features.flatMap(FeatureDescription.check(_, keys))
       _ <- ZIO.when(described.nonEmpty)(ZIO.fail(ApiError.Invalid(described)))
-      unknown <- undefinedKinds(features.flatMap(f => f.fields.map(_.kind -> f.feature.value)))
-      _ <- ZIO.when(unknown.nonEmpty)(ZIO.fail(ApiError.Invalid(unknown)))
-      keyErrors <- kindKeys.map(KindKey.checkFeatures(features, _))
-      _ <- ZIO.when(keyErrors.nonEmpty)(ZIO.fail(ApiError.Invalid(keyErrors)))
       stored <- repository.features(project, environment).map(_.map(f => f.description.feature -> f).toMap)
       (unchanged, toWrite) = features.partition(f => stored.get(f.feature).exists(s => s.description == f && s.removedAt.isEmpty))
       (updated, created) = toWrite.partition(f => stored.contains(f.feature))
@@ -477,14 +459,13 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
   /** Starts an experiment on the saved rollout of a rule (or of the default rule): marks the rollout as one and saves
     * the flag, which records the experiment and its first iteration (or the next one, for `continue`). */
   def startExperiment(project: ProjectName, environment: EnvironmentName, name: FeatureName, start: ExperimentStart): IO[ApiError | Throwable, Experiment] =
-    def invalid(message: String) = ZIO.fail(ApiError.Invalid(List(message)))
     for
       view <- feature(project, environment, name)
-      config <- ZIO.fromOption(view.flag.map(_.config)).orElseFail(ApiError.Invalid(List("The feature has no flag yet: save one first")))
-      rollout <- ZIO.fromOption(Experiments.served(config, start.rule).map(_._2))
-                   .orElseFail(ApiError.Invalid(List("This rule serves no percentage rollout: save one first, then start the experiment")))
-      _ <- ZIO.when(rollout.experiment)(invalid("An experiment is already running on this rule"))
-      _ <- ZIO.when(start.metrics.isEmpty && start.`continue`.isEmpty)(invalid("Pick the metric that judges the experiment"))
+      flag = view.flag.map(_.config)
+      errors = ExperimentStart.rulesWith.check(flag -> start)
+      _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
+      config = flag.get
+      rollout = Experiments.served(config, start.rule).get._2
       seed <- ZIO.when(start.reshuffle)(zio.Random.nextIntBounded(Int.MaxValue).map(_.toLong + 1))
       marked = rollout.copy(
                  experiment = true,
@@ -503,8 +484,8 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
   def stopExperiment(project: ProjectName, environment: EnvironmentName, id: String, stop: ExperimentStop): IO[ApiError | Throwable, Experiment] =
     for
       e <- experiment(project, environment, id)
-      _ <- ZIO.unless(e.running)(ZIO.fail(ApiError.Invalid(List("The experiment is not running"))))
-      _ <- ZIO.when(stop.serveWinner && stop.winner.isEmpty)(ZIO.fail(ApiError.Invalid(List("Pick the winner to serve"))))
+      errors = ExperimentStop.rulesWith.check(e -> stop)
+      _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
       view <- feature(project, environment, e.feature)
       config <- ZIO.fromOption(view.flag.map(_.config)).orElseFail(ApiError.Invalid(List("The flag is gone")))
       rollout <- ZIO.fromOption(Experiments.served(config, e.rule).map(_._2)).orElseFail(ApiError.Invalid(List("The rule is gone")))
@@ -520,7 +501,7 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
 
   def editExperiment(project: ProjectName, environment: EnvironmentName, id: String, edit: ExperimentEdit): IO[ApiError | Throwable, Experiment] =
     for
-      _ <- ZIO.when(edit.name.trim.isEmpty)(ZIO.fail(ApiError.Invalid(List("The experiment needs a name"))))
+      _ <- ZIO.when(ExperimentEdit.rules.check(edit).nonEmpty)(ZIO.fail(ApiError.Invalid(ExperimentEdit.rules.check(edit))))
       e <- experiment(project, environment, id)
       _ <- ZIO.foreachDiscard(edit.control.filter(_ => e.running).filter(_ != e.current.snapshot.control)) { control =>
              for
