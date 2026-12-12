@@ -1,9 +1,9 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, VariantKey, Variation, WeightedVariation}
+import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, FlagRule, KindName, MetricName, ProjectName, RawExpr, ExpressionParser, Reach, Rollout, RuleId, RuleRef, Segment, Target, TypeChecker, VariantKey, Variation, WeightedVariation}
 import zio.json.ast.Json
 import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec}
-import zio.{Task, ZLayer}
+import zio.{NonEmptyChunk, Task, ZLayer}
 
 import java.sql.{Connection, Timestamp}
 import java.time.Instant
@@ -23,9 +23,9 @@ final case class ExperimentSnapshot(
   control: VariantKey,
   bucketBy: Option[String],
   seed: Option[Long],
-  unitKind: String,
+  unitKind: KindName,
   above: Option[Above] = None
-)
+) derives CanEqual
 
 object ExperimentSnapshot:
   given JsonCodec[ExperimentSnapshot] = DeriveJsonCodec.gen
@@ -33,9 +33,9 @@ object ExperimentSnapshot:
 /** What came before the rule when the iteration started: the targets and the rules above it, which take their
   * contexts first. Kept as it was at the start (edits that follow the snapshot leave it), so the UI tells when they
   * changed: the audience of the experiment changed too. None for iterations recorded before it was. */
-final case class Above(rules: List[RuleAbove], targets: List[Target])
+final case class Above(rules: List[RuleAbove], targets: List[Target]) derives CanEqual
 
-final case class RuleAbove(id: Option[RuleId], condition: String)
+final case class RuleAbove(id: Option[RuleId], condition: String) derives CanEqual
 
 object Above:
   given JsonCodec[RuleAbove] = DeriveJsonCodec.gen
@@ -43,7 +43,7 @@ object Above:
 
 /** One run of an experiment: from its start to its stop (none while it runs). `stopReason`: why it stopped (stopped
   * in the UI, restarted because its rollout changed, its rule deleted...). Times in epoch ms. */
-final case class ExperimentIteration(number: Int, startedAt: Long, stoppedAt: Option[Long], stopReason: Option[String], snapshot: ExperimentSnapshot)
+final case class ExperimentIteration(number: Int, startedAt: Long, stoppedAt: Option[Long], stopReason: Option[String], snapshot: ExperimentSnapshot) derives CanEqual
 
 object ExperimentIteration:
   given JsonCodec[ExperimentIteration] = DeriveJsonCodec.gen
@@ -56,19 +56,58 @@ final case class Experiment(
   rule: RuleRef,
   name: String,
   hypothesis: String,
-  metrics: List[String],
-  status: String,
-  winner: Option[VariantKey],
+  metrics: List[MetricName],
+  status: ExperimentStatus,
   createdAt: Long,
-  iterations: List[ExperimentIteration]
-):
-  def running: Boolean = status == Experiment.Running
+  iterations: NonEmptyChunk[ExperimentIteration]
+) derives CanEqual:
+  def running: Boolean = status == ExperimentStatus.Running
+  /** The variation picked when it stopped, if one was. */
+  def winner: Option[VariantKey] = status match
+    case ExperimentStatus.Stopped(winner) => winner
+    case ExperimentStatus.Running         => None
   def current: ExperimentIteration = iterations.maxBy(_.number)
 
+/** Whether an experiment runs, or stopped (with the variation picked then, if any: only a stopped one has one). */
+enum ExperimentStatus derives CanEqual:
+  case Running
+  case Stopped(winner: Option[VariantKey])
+
+  def name: String = this match
+    case Running    => "running"
+    case Stopped(_) => "stopped"
+
+object ExperimentStatus:
+  /** As stored: "running" (without a winner) or "stopped". */
+  def of(name: String, winner: Option[VariantKey]): Either[String, ExperimentStatus] = (name, winner) match
+    case ("running", None)    => Right(Running)
+    case ("running", Some(w)) => Left(s"A running experiment has no winner, not '${w.value}'")
+    case ("stopped", w)       => Right(Stopped(w))
+    case (other, _)           => Left(s"An experiment is running or stopped, not '$other'")
+
 object Experiment:
-  val Running = "running"
-  val Stopped = "stopped"
-  given JsonCodec[Experiment] = DeriveJsonCodec.gen
+  /** In JSON (for the UI) flat: `status` "running" or "stopped", `winner`, and `iterations`, never empty. */
+  private final case class Wire(
+    id: String,
+    feature: FeatureName,
+    rule: RuleRef,
+    name: String,
+    hypothesis: String,
+    metrics: List[MetricName],
+    status: String,
+    winner: Option[VariantKey],
+    createdAt: Long,
+    iterations: List[ExperimentIteration]
+  )
+  private given JsonCodec[Wire] = DeriveJsonCodec.gen
+  given JsonCodec[Experiment] = summon[JsonCodec[Wire]].transformOrFail(
+    w =>
+      for
+        status <- ExperimentStatus.of(w.status, w.winner)
+        iterations <- NonEmptyChunk.fromIterableOption(w.iterations).toRight(s"Experiment ${w.id} has no iteration")
+      yield Experiment(w.id, w.feature, w.rule, w.name, w.hypothesis, w.metrics, status, w.createdAt, iterations),
+    e => Wire(e.id, e.feature, e.rule, e.name, e.hypothesis, e.metrics, e.status.name, e.winner, e.createdAt, e.iterations.toList)
+  )
 
 /** A request to start an experiment on a rule (or the default rule, "fallthrough") whose rollout is saved.
   * `continue`: a stopped experiment of that rule to run again, as a new iteration, instead of a new one.
@@ -78,18 +117,18 @@ final case class ExperimentStart(
   rule: RuleRef,
   name: String = "",
   hypothesis: String = "",
-  metrics: List[String] = Nil,
+  metrics: List[MetricName] = Nil,
   control: Option[VariantKey] = None,
   `continue`: Option[String] = None,
   reshuffle: Boolean = false
-)
+) derives CanEqual
 
 object ExperimentStart:
   given JsonCodec[ExperimentStart] = DeriveJsonCodec.gen
 
 /** A request to stop an experiment: the winner, if one is picked, and whether its rule then serves it to everyone
   * there (instead of the rollout). */
-final case class ExperimentStop(winner: Option[VariantKey] = None, serveWinner: Boolean = false)
+final case class ExperimentStop(winner: Option[VariantKey] = None, serveWinner: Boolean = false) derives CanEqual
 
 object ExperimentStop:
   given JsonCodec[ExperimentStop] = DeriveJsonCodec.gen
@@ -98,15 +137,15 @@ object ExperimentStop:
 final case class ExperimentEdit(
   name: String,
   hypothesis: String = "",
-  metrics: List[String] = Nil,
+  metrics: List[MetricName] = Nil,
   control: Option[VariantKey] = None
-)
+) derives CanEqual
 
 object ExperimentEdit:
   given JsonCodec[ExperimentEdit] = DeriveJsonCodec.gen
 
 /** How the experiments of a flag follow a save of it: what to write. */
-enum ExperimentChange:
+enum ExperimentChange derives CanEqual:
   case Create(experiment: Experiment)
   /** A stopped experiment runs again: a new iteration. */
   case Continue(id: String, iteration: ExperimentIteration)
@@ -134,17 +173,32 @@ object Experiments:
     config.rules.flatMap(r => r.id.filter(_ => r.rollout.exists(_.experiment)).map(RuleRef.Rule(_))) ++
       Option.when(config.fallthrough.rollout.exists(_.experiment))(RuleRef.Fallthrough)
 
-  /** The kind of the field a rollout buckets by: the unit of its experiment. */
-  def unitKind(feature: FeatureDescription, rollout: Rollout): String =
+  /** What a save must keep (two places say whether an experiment runs: the flag's rollout and the experiment):
+    * after `changes`, a rollout the flag serves is marked as an experiment exactly when one experiment of its rule
+    * runs. What breaks it, as errors; none when it holds. */
+  def inconsistencies(config: FlagConfig, experiments: List[Experiment], changes: List[ExperimentChange]): List[String] =
+    val created = changes.collect { case ExperimentChange.Create(e) => e.rule -> e.id }
+    val continued = changes.collect { case ExperimentChange.Continue(id, _) => id }.toSet
+    val stopped = changes.collect { case ExperimentChange.Stop(id, _, _, _, _) => id }.toSet
+    val running = experiments.filter(e => (e.running || continued(e.id)) && !stopped(e.id)).map(e => e.rule -> e.id) ++ created
+    val byRule = running.groupMap(_._1)(_._2)
+    val experimenting = marked(config).filter(served(config, _).nonEmpty).toSet
+    byRule.toList.collect { case (rule, ids) if ids.size > 1 => s"Several experiments run on ${rule.value}: ${ids.mkString(", ")}" } ++
+      byRule.keySet.diff(experimenting).toList.map(rule => s"Experiment ${byRule(rule).mkString(", ")} runs on ${rule.value}, whose rollout is not an experiment") ++
+      experimenting.diff(byRule.keySet).toList.map(rule => s"The rollout of ${rule.value} is an experiment, but none runs on it")
+
+  /** The kind of the field a rollout buckets by: the unit of its experiment. Always found for a checked flag
+    * (FlagChecker: an experiment buckets by the key of a kind); none otherwise. */
+  def unitKind(feature: FeatureDescription, rollout: Rollout): Option[KindName] =
     rollout.bucketBy match
-      case Some(field) => FieldDescriptor.resolve(field, feature.fields)(_.kind, _.name).map(_.kind).getOrElse("")
+      case Some(field) => FieldDescriptor.resolve(field, feature.fields)(_.kind.value, _.name).map(_.kind).toOption
       case None =>
         feature.fields.filter(_.key) match
-          case List(key) => key.kind
-          case _         => ""
+          case List(key) => Some(key.kind)
+          case _         => None
 
   def snapshot(config: FlagConfig, rule: RuleRef, feature: FeatureDescription): Option[ExperimentSnapshot] =
-    served(config, rule).map { (r, rollout) =>
+    served(config, rule).flatMap((r, rollout) => unitKind(feature, rollout).map((r, rollout, _))).map { (r, rollout, unit) =>
       ExperimentSnapshot(
         rule,
         r.map(_._2),
@@ -155,7 +209,7 @@ object Experiments:
         rollout.controlVariation.getOrElse(config.variations.head.key),
         rollout.bucketBy,
         rollout.seed,
-        unitKind(feature, rollout),
+        unit,
         Some(Above(
           config.rules.take(r.fold(config.rules.size)(_._2)).filterNot(_.disabled).map(x => RuleAbove(x.id, x.rule)),
           config.targets
@@ -220,8 +274,8 @@ object Experiments:
   def restartAt(config: FlagConfig, rule: RuleRef, now: Long): FlagConfig =
     def again(r: Rollout) = r.copy(startedAt = Some(now))
     rule match
-      case RuleRef.Fallthrough => config.copy(fallthrough = config.fallthrough.copy(rollout = config.fallthrough.rollout.map(again)))
-      case RuleRef.Rule(id)    => config.copy(rules = config.rules.map(r => if r.id.contains(id) then r.copy(rollout = r.rollout.map(again)) else r))
+      case RuleRef.Fallthrough => config.copy(fallthrough = config.fallthrough.mapRollout(again))
+      case RuleRef.Rule(id)    => config.copy(rules = config.rules.map(r => if r.id.contains(id) then r.copy(serve = r.serve.mapRollout(again)) else r))
 
   /** How people see the rule: its name, else "Rule 2" or "Default rule". */
   def label(snapshot: ExperimentSnapshot): String =
@@ -292,10 +346,9 @@ object Experiments:
             name,
             asked.fold("")(_.hypothesis.trim),
             asked.fold(Nil)(_.metrics.distinct),
-            Experiment.Running,
-            None,
+            ExperimentStatus.Running,
             now,
-            List(ExperimentIteration(1, started, None, None, snap))
+            NonEmptyChunk(ExperimentIteration(1, started, None, None, snap))
           )))
     }
     ongoing ++ starting
@@ -315,7 +368,7 @@ final class ExperimentRepository(db: Db):
       val s = c.prepareStatement("update experiments set name = ?, hypothesis = ?, metrics = ? where project = ? and environment = ? and id = ?")
       s.setString(1, edit.name)
       s.setString(2, edit.hypothesis)
-      s.setArray(3, c.createArrayOf("text", edit.metrics.distinct.toArray))
+      s.setArray(3, c.createArrayOf("text", edit.metrics.distinct.map(_.value).toArray))
       s.setString(4, project.value)
       s.setString(5, environment.value)
       s.setString(6, id)
@@ -335,28 +388,28 @@ final class ExperimentRepository(db: Db):
     s.setString(4, feature.fold("")(_.value))
     s.setBoolean(5, id.isEmpty)
     s.setString(6, id.getOrElse(""))
-    val rows = ListBuffer.empty[Experiment]
+    def ok[A](e: Either[String, A]): A = e.fold(error => throw IllegalStateException(s"Experiment as stored: $error"), identity)
+    // An experiment without its iterations yet: they are read next
+    val rows = ListBuffer.empty[NonEmptyChunk[ExperimentIteration] => Experiment]
+    val ids = ListBuffer.empty[String]
     val r = s.executeQuery()
     while r.next() do
-      rows += Experiment(
-        r.getString(1),
-        FeatureName(r.getString(2)),
-        RuleRef.parse(r.getString(3)).fold(e => throw IllegalStateException(e), identity),
-        r.getString(4),
-        r.getString(5),
-        r.getArray(6).getArray.asInstanceOf[Array[String]].toList,
-        r.getString(7),
-        Option(r.getString(8)).map(VariantKey(_)),
-        r.getTimestamp(9).getTime,
-        Nil
-      )
-    val ids = rows.map(_.id).toArray
+      val id = r.getString(1)
+      val feature = FeatureName(r.getString(2))
+      val rule = ok(RuleRef.parse(r.getString(3)))
+      val name = r.getString(4)
+      val hypothesis = r.getString(5)
+      val metrics = r.getArray(6).getArray.asInstanceOf[Array[String]].toList.map(m => ok(MetricName.parse(m)))
+      val status = ok(ExperimentStatus.of(r.getString(7), Option(r.getString(8)).map(VariantKey(_))))
+      val createdAt = r.getTimestamp(9).getTime
+      ids += id
+      rows += (iterations => Experiment(id, feature, rule, name, hypothesis, metrics, status, createdAt, iterations))
     if ids.isEmpty then Nil
     else
       val its = c.prepareStatement(
         "select experiment, number, started_at, stopped_at, stop_reason, snapshot::text from experiment_iterations where experiment = any (?) order by number"
       )
-      its.setArray(1, c.createArrayOf("text", ids.asInstanceOf[Array[AnyRef]]))
+      its.setArray(1, c.createArrayOf("text", ids.toArray[AnyRef]))
       val byExperiment = ListBuffer.empty[(String, ExperimentIteration)]
       val ir = its.executeQuery()
       while ir.next() do
@@ -368,7 +421,9 @@ final class ExperimentRepository(db: Db):
           ir.getString(6).fromJson[ExperimentSnapshot].fold(e => throw IllegalStateException(s"Corrupt snapshot: $e"), identity)
         )
       val grouped = byExperiment.toList.groupMap(_._1)(_._2)
-      rows.toList.map(e => e.copy(iterations = grouped.getOrElse(e.id, Nil)))
+      ids.toList.zip(rows).map((id, make) =>
+        make(NonEmptyChunk.fromIterableOption(grouped.getOrElse(id, Nil)).getOrElse(throw IllegalStateException(s"Experiment $id has no iteration")))
+      )
 
   /** Writes the changes of a save, in its transaction. */
   def write(c: Connection, project: ProjectName, environment: EnvironmentName, changes: List[ExperimentChange]): Unit =
@@ -385,20 +440,20 @@ final class ExperimentRepository(db: Db):
         s.setString(5, e.rule.value)
         s.setString(6, e.name)
         s.setString(7, e.hypothesis)
-        s.setArray(8, c.createArrayOf("text", e.metrics.toArray))
-        s.setString(9, e.status)
+        s.setArray(8, c.createArrayOf("text", e.metrics.map(_.value).toArray))
+        s.setString(9, e.status.name)
         s.setTimestamp(10, Timestamp.from(Instant.ofEpochMilli(e.createdAt)))
         s.executeUpdate()
         e.iterations.foreach(addIteration(c, e.id, _))
       case ExperimentChange.Continue(id, iteration) =>
-        status(c, id, Experiment.Running, None)
+        status(c, id, ExperimentStatus.Running)
         addIteration(c, id, iteration)
       case ExperimentChange.Restart(id, stopped, at, reason, next) =>
         stopIteration(c, id, stopped, at, reason)
         addIteration(c, id, next)
       case ExperimentChange.Stop(id, number, at, reason, winner) =>
         stopIteration(c, id, number, at, reason)
-        status(c, id, Experiment.Stopped, winner)
+        status(c, id, ExperimentStatus.Stopped(winner))
       case ExperimentChange.Update(id, number, snapshot) =>
         val s = c.prepareStatement("update experiment_iterations set snapshot = ?::jsonb where experiment = ? and number = ?")
         s.setString(1, snapshot.toJson)
@@ -425,10 +480,13 @@ final class ExperimentRepository(db: Db):
     s.setInt(4, number)
     s.executeUpdate()
 
-  private def status(c: Connection, id: String, status: String, winner: Option[VariantKey]): Unit =
+  private def status(c: Connection, id: String, status: ExperimentStatus): Unit =
     val s = c.prepareStatement("update experiments set status = ?, winner = ? where id = ?")
-    s.setString(1, status)
-    s.setString(2, winner.map(_.value).orNull)
+    s.setString(1, status.name)
+    s.setString(2, (status match
+      case ExperimentStatus.Stopped(winner) => winner.map(_.value)
+      case ExperimentStatus.Running         => None
+    ).orNull)
     s.setString(3, id)
     s.executeUpdate()
 

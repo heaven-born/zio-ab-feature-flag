@@ -27,13 +27,13 @@ abstract class Metric[U, V](using val unitKind: ContextKind[U, ?], val valueType
       case Some(key) => String.valueOf(unitKind.fields(key).function(unit))
       case None      => throw IllegalStateException(s"Metric $name: kind '${unitKind.kind}' has no key attribute")
 
-  def description: MetricDescription = MetricDescription(name, unitKind.kind, valueType.name)
+  def description: MetricDescription = MetricDescription(MetricName(name), KindName(unitKind.kind), valueType.name)
 
 /** The types metric values may have: Unit (a conversion), Int and Double (numbers summed per unit). */
 @implicitNotFound("A metric's values are Unit (a conversion), Int or Double, not ${V}")
 trait MetricValue[V]:
   /** MetricValueType of the descriptions. */
-  def name: String
+  def name: MetricValueType
   /** What an event carries: none for a conversion. */
   def toNumber(value: V): Option[Double]
 
@@ -61,6 +61,7 @@ object MetricFamily:
   /** Fails if two metrics have one name, or a metric's kind has no key attribute (nothing to identify a unit by). */
   def apply[M[U, V] <: Metric[U, V]](metrics: Seq[Metric[?, ?]]): MetricFamily[M] =
     val all = metrics.toList
+    all.foreach(m => MetricName.parse(m.name).left.foreach(e => throw IllegalArgumentException(e)))
     val duplicates = all.groupBy(_.name).collect { case (name, ms) if ms.size > 1 => name }
     require(duplicates.isEmpty, s"Several metrics named ${duplicates.mkString(", ")}")
     all.filter(_.unitKind.keyName.isEmpty).foreach { m =>

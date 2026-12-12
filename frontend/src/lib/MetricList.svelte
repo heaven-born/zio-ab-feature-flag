@@ -18,6 +18,15 @@
 
   const local = $derived((metrics ?? []).filter((m) => !isGlobal(m)))
   const global = $derived((metrics ?? []).filter(isGlobal))
+  let rejections = $state([])
+
+  async function clearRejections() {
+    try {
+      rejections = await api.clearRejections(project, env)
+    } catch (e) {
+      error = e.message
+    }
+  }
 
   $effect(() => {
     load()
@@ -25,8 +34,9 @@
 
   async function load() {
     try {
-      const [all, k, s] = await Promise.all([api.metrics(project, env), api.kinds(), api.organizationSettings()])
+      const [all, k, s, r] = await Promise.all([api.metrics(project, env), api.kinds(), api.organizationSettings(), api.rejections(project, env)])
       metrics = all
+      rejections = r
       kinds = k.filter((x) => x.defined)
       strict = s.strictMetrics
       error = null
@@ -103,6 +113,23 @@
 </p>
 
 {#if error}<div class="alert error">{error}</div>{/if}
+
+{#if rejections.length}
+  <div class="alert warn">
+    <div class="rejections-head">
+      <span>The server refused events of {project} in {env}: they count nowhere until the service is fixed.</span>
+      <button onclick={clearRejections}>Clear</button>
+    </div>
+    <table class="rejections">
+      <tbody>
+        {#each rejections as r}
+          <tr><td class="name">{r.service}</td><td>{r.reason}</td><td class="num">{r.events.toLocaleString()}</td>
+            <td class="muted small">last {new Date(r.lastAt).toLocaleString()}</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{/if}
 
 {#if metrics === null && !error}
   <p class="muted">Loading…</p>

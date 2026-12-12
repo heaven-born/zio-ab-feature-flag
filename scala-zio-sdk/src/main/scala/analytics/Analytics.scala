@@ -80,16 +80,17 @@ object EventSink:
 /** Collects the events of experiments (exposures from FeatureService, metrics from Metrics) and sends them in the
   * background. Recording never fails and never waits: events that do not fit are dropped and counted. */
 trait Analytics:
-  def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String): UIO[Unit]
-  def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]): UIO[Unit]
+  /** `unitKey`: the raw key of the unit; Analytics makes its UnitKey (hashed, unless configured otherwise). */
+  def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: KindName, unitKey: String): UIO[Unit]
+  def metric(metric: MetricName, unitKind: KindName, unitKey: String, value: Option[Double]): UIO[Unit]
   def publishMetrics(metrics: List[MetricDescription]): UIO[Unit]
 
 object Analytics:
 
   /** Records nothing. */
   val disabled: Analytics = new Analytics:
-    def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String): UIO[Unit] = ZIO.unit
-    def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]): UIO[Unit] = ZIO.unit
+    def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: KindName, unitKey: String): UIO[Unit] = ZIO.unit
+    def metric(metric: MetricName, unitKind: KindName, unitKey: String, value: Option[Double]): UIO[Unit] = ZIO.unit
     def publishMetrics(metrics: List[MetricDescription]): UIO[Unit] = ZIO.unit
 
   val none: ULayer[Analytics] = ZLayer.succeed(disabled)
@@ -130,19 +131,15 @@ object Analytics:
     private val exposed = ConcurrentHashMap[String, java.lang.Long]()
     private val windowMillis = config.exposureWindow.toMillis
 
-    private def hashed(unitKind: String, unitKey: String): String =
-      if !config.hashUnitKeys then unitKey
-      else
-        val digest = MessageDigest.getInstance("SHA-256").digest(s"$unitKind|$unitKey".getBytes(StandardCharsets.UTF_8))
-        digest.iterator.take(16).map(b => f"${b & 0xff}%02x").mkString
+    private def hashed(unitKind: KindName, unitKey: String): UnitKey = UnitKey.of(unitKind, unitKey, config.hashUnitKeys)
 
     private def offer(event: Either[ExposureEvent, MetricEvent]): UIO[Unit] =
       queue.offer(event).flatMap(accepted => ZIO.unless(accepted)(ZIO.succeed(dropped.incrementAndGet())).unit)
 
-    def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String): UIO[Unit] =
+    def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: KindName, unitKey: String): UIO[Unit] =
       Clock.currentTime(MILLISECONDS).flatMap { now =>
         val key = hashed(unitKind, unitKey)
-        val dedup = s"$feature|${rule.value}|${variant.value}|$unitKind|$key"
+        val dedup = s"$feature|${rule.value}|${variant.value}|$unitKind|${key.value}"
         val last = exposed.get(dedup)
         if last != null && now - last < windowMillis then ZIO.unit
         else
@@ -151,7 +148,7 @@ object Analytics:
           offer(Left(ExposureEvent(now, feature, rule, variant, unitKind, key)))
       }
 
-    def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]): UIO[Unit] =
+    def metric(metric: MetricName, unitKind: KindName, unitKey: String, value: Option[Double]): UIO[Unit] =
       Clock.currentTime(MILLISECONDS).flatMap(now => offer(Right(MetricEvent(now, metric, unitKind, hashed(unitKind, unitKey), value))))
 
     def publishMetrics(metrics: List[MetricDescription]): UIO[Unit] =
@@ -168,6 +165,7 @@ object Analytics:
         else
           val batch = EventBatch(
             config.service,
+            config.hashUnitKeys,
             events.collect { case Left(e) => e }.toList,
             events.collect { case Right(e) => e }.toList,
             lost

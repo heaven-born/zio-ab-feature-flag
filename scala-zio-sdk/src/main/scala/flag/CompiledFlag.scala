@@ -13,7 +13,7 @@ sealed trait CompiledServe:
   def keyMissing(context: AnyRef): Boolean = false
   /** For an experiment: the unit the context is (the kind and value of the field it buckets by), for its exposure.
     * None when not an experiment, or the context has no value there. */
-  def experimentUnit(context: AnyRef): Option[(String, String)] = None
+  def experimentUnit(context: AnyRef): Option[(KindName, String)] = None
 
 object CompiledServe:
 
@@ -29,7 +29,7 @@ object CompiledServe:
     variations: Array[Int],
     cumulativeWeights: Array[Int],
     experiment: Boolean,
-    unitKind: String = ""
+    unitKind: Option[KindName] = None
   ) extends CompiledServe:
     override val split: Boolean =
       cumulativeWeights.indices.count(i => cumulativeWeights(i) > (if i == 0 then 0 else cumulativeWeights(i - 1))) > 1
@@ -40,13 +40,13 @@ object CompiledServe:
         case s: String if s.isEmpty => true
         case _                      => false
 
-    override def experimentUnit(context: AnyRef): Option[(String, String)] =
-      if !experiment then None
+    override def experimentUnit(context: AnyRef): Option[(KindName, String)] =
+      if !experiment || unitKind.isEmpty then None
       else
         context.asInstanceOf[ContextValues].valueAt(fieldIndex) match
           case null                   => None
           case s: String if s.isEmpty => None
-          case value                  => Some(unitKind -> value.toString)
+          case value                  => Some(unitKind.get -> value.toString)
 
     def serve(context: AnyRef): (Int, Boolean) =
       val bucket = context.asInstanceOf[ContextValues].valueAt(fieldIndex) match

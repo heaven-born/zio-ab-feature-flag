@@ -2,7 +2,7 @@ package org.bvakulenko.abff.rules
 
 /** A rule whose field names are resolved and whose literals fit the field types (int literals widened for doubles,
   * strings parsed for dates). */
-enum CheckedRule:
+enum CheckedRule derives CanEqual:
   case And(left: CheckedRule, right: CheckedRule)
   case Or(left: CheckedRule, right: CheckedRule)
   case Compare(field: FieldDescriptor, op: CompareOp, value: Literal)
@@ -107,7 +107,7 @@ object TypeChecker:
     else Left(s"Field ${describe(field)}: $operator works on strings")
 
   private def resolve(name: String, fields: List[FieldDescriptor]): Either[String, FieldDescriptor] =
-    FieldDescriptor.resolve(name, fields)(_.kind, _.name)
+    FieldDescriptor.resolve(name, fields)(_.kind.value, _.name)
 
   private def fit(field: FieldDescriptor, value: Literal): Either[String, Literal] =
     FieldType.literal(field.`type`, value).left.map(error => s"Field ${describe(field)}: $error")

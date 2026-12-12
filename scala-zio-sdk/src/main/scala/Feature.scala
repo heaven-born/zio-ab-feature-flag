@@ -29,7 +29,7 @@ trait Feature[T, V]:
   *   case Off, Popular, Personal
   * }}} */
 trait VariationType[V]:
-  def name: String
+  def name: VariationTypeName
   def encode(value: V): Json
   def decode(json: Json): Either[String, V]
   /** The values a variation may have, for an enum: the names of its cases. Empty: any value of the type. */
@@ -51,16 +51,16 @@ object VariationType extends JsonVariationTypes:
   private def enumeration[V](names: List[String], cases: List[V], ordinal: V => Int): VariationType[V] =
     val byName = names.zip(cases).toMap
     new VariationType[V]:
-      def name: String = VariationTypeName.EnumType
+      def name: VariationTypeName = VariationTypeName.EnumType
       override def values: List[String] = names
       def encode(value: V): Json = Json.Str(names(ordinal(value)))
       def decode(json: Json): Either[String, V] = json match
         case Json.Str(s) => byName.get(s).toRight(s"'$s' is not one of ${names.mkString(", ")}")
         case other       => Left(s"Expected one of ${names.mkString(", ")}, got $other")
 
-  private[abff] def of[V](typeName: String)(using codec: JsonCodec[V]): VariationType[V] =
+  private[abff] def of[V](typeName: VariationTypeName)(using codec: JsonCodec[V]): VariationType[V] =
     new VariationType[V]:
-      def name: String = typeName
+      def name: VariationTypeName = typeName
       def encode(value: V): Json =
         codec.encoder.toJsonAST(value).fold(error => throw IllegalArgumentException(error), identity)
       def decode(json: Json): Either[String, V] = json.as[V](using codec.decoder)
@@ -96,7 +96,7 @@ enum FlagState:
 
 /** The unit an evaluation in an experiment exposed to its variation: the experiment's rule (by id, or the
   * fallthrough), and the kind and value (unhashed) of the field its rollout buckets by. */
-final case class ExperimentUnit(rule: RuleRef, unitKind: String, unitKey: String)
+final case class ExperimentUnit(rule: RuleRef, unitKind: KindName, unitKey: String)
 
 enum EvaluationReason:
   /** The flag is off: its off variation. */

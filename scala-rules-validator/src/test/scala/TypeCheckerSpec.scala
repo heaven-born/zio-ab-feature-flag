@@ -1,6 +1,8 @@
 package org.bvakulenko.abff.rules
 
 import zio.json.DecoderOps
+import org.bvakulenko.abff.rules.TestSyntax.given
+import scala.language.implicitConversions
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 
 /** What a server does: it gets the feature descriptions (JSON) published by the SDK and checks rules a UI sends. */
@@ -23,7 +25,7 @@ object TypeCheckerSpec extends ZIOSpecDefault:
     json.fromJson[List[FeatureDescription]].fold(error => throw IllegalStateException(error), _.head)
 
   private def field(kind: String, name: String): FieldDescriptor =
-    feature.fields.find(f => f.kind == kind && f.name == name).get
+    feature.fields.find(f => f.kind.value == kind && f.name == name).get
 
   private def error(rule: String): String =
     TypeChecker.check(rule, feature).fold(identity, _ => "the rule was accepted")
@@ -92,11 +94,10 @@ object TypeCheckerSpec extends ZIOSpecDefault:
             "Field device.apps (list[string]): a list cannot be compared with a value: use contains"
         )
       },
-      test("a field type the validator does not know") {
-        val future = FieldDescriptor("account", "since", "duration")
+      test("a field type the validator does not know is refused when the description is read") {
         assertTrue(
-          TypeChecker.check("""since > "2024-01-01"""", List(future)) ==
-            Left("Field account.since (duration): Unknown field type 'duration'")
+          FieldType.parse("duration").isLeft,
+          """{"kind":"account","name":"since","type":"duration"}""".fromJson[FieldDescriptor].isLeft
         )
       },
       test("a syntax error") {

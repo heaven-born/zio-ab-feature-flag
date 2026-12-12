@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, EventBatch, FeatureName, FlagConfig, MetricPublication, ProjectName, Publication, Segment}
+import org.bvakulenko.abff.rules.{EnvironmentName, EventBatch, FeatureName, FlagConfig, KindName, MetricName, MetricPublication, ProjectName, Publication, Segment}
 import zio.json.ast.Json
 import zio.json.{DecoderOps, DeriveJsonCodec, EncoderOps, JsonCodec, JsonEncoder}
 import zio.http.*
@@ -9,23 +9,23 @@ import zio.stream.ZStream
 import zio.{Duration, IO, ZIO}
 
 /** A new environment or project. */
-final case class NewName(name: String)
+final case class NewName(name: String) derives CanEqual
 
 object NewName:
   given JsonCodec[NewName] = DeriveJsonCodec.gen
 
 /** A preview: what this flag (as edited, saved or not) serves for this context (values by `kind.name`). */
-final case class Preview(flag: FlagConfig, context: Map[String, Json])
+final case class Preview(flag: FlagConfig, context: Map[String, Json]) derives CanEqual
 
 object Preview:
   given JsonCodec[Preview] = DeriveJsonCodec.gen
 
-final case class RuleCheck(rule: String)
+final case class RuleCheck(rule: String) derives CanEqual
 
 object RuleCheck:
   given JsonCodec[RuleCheck] = DeriveJsonCodec.gen
 
-final case class Errors(errors: List[String])
+final case class Errors(errors: List[String]) derives CanEqual
 
 object Errors:
   given JsonCodec[Errors] = DeriveJsonCodec.gen
@@ -52,6 +52,8 @@ object Api:
   private def named[N](parse: String => Either[String, N], text: String): IO[ApiError, N] =
     ZIO.fromEither(parse(text)).mapError(e => ApiError.Invalid(List(e)))
 
+  private def metric(name: String): IO[ApiError, MetricName] = named(MetricName.parse, name)
+
   private def scoped(project: String, env: String): IO[ApiError, (ProjectName, EnvironmentName)] =
     named(ProjectName.parse, project).zip(named(EnvironmentName.parse, env))
 
@@ -69,10 +71,10 @@ object Api:
       respond(flags(_.kinds))
     },
     Method.PUT / "api" / "kinds" / string("name") -> handler { (name: String, request: Request) =>
-      respond(body[KindEdit](request).flatMap(edit => flags(_.saveKind(name, edit))))
+      respond(named(KindName.parse, name).zip(body[KindEdit](request)).flatMap((kind, edit) => flags(_.saveKind(kind, edit))))
     },
     Method.DELETE / "api" / "kinds" / string("name") -> handler { (name: String, _: Request) =>
-      respond(flags(_.deleteKind(name)))
+      respond(named(KindName.parse, name).flatMap(kind => flags(_.deleteKind(kind))))
     },
     // Global metrics (of the organization): listed, defined or edited (better, sources), made global from local
     // ones of that name, deleted
@@ -80,16 +82,16 @@ object Api:
       respond(analytics(_.globalMetrics))
     },
     Method.PUT / "api" / "metrics" / string("name") -> handler { (name: String, request: Request) =>
-      respond(body[GlobalMetricDefinition](request).flatMap(d => analytics(_.defineGlobal(name, d))))
+      respond(metric(name).zip(body[GlobalMetricDefinition](request)).flatMap((m, d) => analytics(_.defineGlobal(m, d))))
     },
     Method.PUT / "api" / "metrics" / string("name") / "better" -> handler { (name: String, request: Request) =>
-      respond(body[MetricBetterBody](request).flatMap(b => analytics(_.setGlobalBetter(name, b.better))))
+      respond(metric(name).zip(body[MetricBetterBody](request)).flatMap((m, b) => analytics(_.setGlobalBetter(m, b.better))))
     },
     Method.POST / "api" / "metrics" / string("name") / "promote" -> handler { (name: String, _: Request) =>
-      respond(analytics(_.promote(name)))
+      respond(metric(name).flatMap(m => analytics(_.promote(m))))
     },
     Method.DELETE / "api" / "metrics" / string("name") -> handler { (name: String, _: Request) =>
-      respond(analytics(_.deleteGlobal(name)))
+      respond(metric(name).flatMap(m => analytics(_.deleteGlobal(m))))
     },
     Method.GET / "api" / "organization" / "settings" -> handler { (_: Request) =>
       respond(analytics(_.settings))
@@ -168,13 +170,13 @@ object Api:
       respond(scoped(p, e).flatMap((project, env) => analytics(_.projectMetrics(project, env))))
     },
     Method.PUT / scope / "metrics" / string("name") -> handler { (p: String, e: String, name: String, request: Request) =>
-      respond(scoped(p, e).zip(body[LocalMetricDefinition](request)).flatMap((project, env, d) => analytics(_.defineLocal(project, env, name, d))))
+      respond(scoped(p, e).zip(metric(name)).zip(body[LocalMetricDefinition](request)).flatMap((project, env, m, d) => analytics(_.defineLocal(project, env, m, d))))
     },
     Method.PUT / scope / "metrics" / string("name") / "better" -> handler { (p: String, e: String, name: String, request: Request) =>
-      respond(scoped(p, e).zip(body[MetricBetterBody](request)).flatMap((project, env, b) => analytics(_.setLocalBetter(project, env, name, b.better))))
+      respond(scoped(p, e).zip(metric(name)).zip(body[MetricBetterBody](request)).flatMap((project, env, m, b) => analytics(_.setLocalBetter(project, env, m, b.better))))
     },
     Method.DELETE / scope / "metrics" / string("name") -> handler { (p: String, e: String, name: String, _: Request) =>
-      respond(scoped(p, e).flatMap((project, env) => analytics(_.deleteLocal(project, env, name))))
+      respond(scoped(p, e).zip(metric(name)).flatMap((project, env, m) => analytics(_.deleteLocal(project, env, m))))
     },
     Method.POST / scope / "metrics" -> handler { (p: String, e: String, request: Request) =>
       respond(
@@ -182,6 +184,12 @@ object Api:
           .flatMap((project, env, publication) => analytics(_.publishMetrics(project, env, publication)))
           .as(Errors(Nil))
       )
+    },
+    Method.GET / scope / "events" / "rejections" -> handler { (p: String, e: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.rejections(project, env))))
+    },
+    Method.DELETE / scope / "events" / "rejections" -> handler { (p: String, e: String, _: Request) =>
+      respond(scoped(p, e).flatMap((project, env) => analytics(_.clearRejections(project, env))))
     },
     Method.POST / scope / "events" -> handler { (p: String, e: String, request: Request) =>
       respond(scoped(p, e).zip(body[EventBatch](request)).flatMap((project, env, batch) => analytics(_.ingest(project, env, batch))).as(Errors(Nil)))
@@ -211,12 +219,12 @@ object Api:
     Method.GET / scope / "experiments" / string("id") / "results" / "all" -> handler { (p: String, e: String, id: String, request: Request) =>
       val iteration = request.queryParam("iteration").flatMap(_.toIntOption)
       val metrics = request.queryParam("metrics").toList.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty)
-      respond(scoped(p, e).flatMap((project, env) => analytics(_.resultsOf(project, env, id, iteration, metrics))))
+      respond(scoped(p, e).zip(ZIO.foreach(metrics)(metric)).flatMap((project, env, ms) => analytics(_.resultsOf(project, env, id, iteration, ms))))
     },
     Method.GET / scope / "experiments" / string("id") / "results" -> handler { (p: String, e: String, id: String, request: Request) =>
       val iteration = request.queryParam("iteration").flatMap(_.toIntOption)
       val metric = request.queryParam("metric").filter(_.nonEmpty)
-      respond(scoped(p, e).flatMap((project, env) => analytics(_.results(project, env, id, iteration, metric))))
+      respond(scoped(p, e).zip(ZIO.foreach(metric)(this.metric)).flatMap((project, env, m) => analytics(_.results(project, env, id, iteration, m))))
     },
     Method.GET / "api" / "events" -> handler { (_: Request) =>
       def scoped(project: ProjectName, env: EnvironmentName, extra: String = "") =

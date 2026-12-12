@@ -4,7 +4,7 @@ import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** How a publication treats a feature the server already has with another description. A feature it has with the
   * same description is left as it is, either way. */
-enum PublishMode:
+enum PublishMode derives CanEqual:
   /** Refuse the whole publication: nothing is written. */
   case Fail
   /** Replace the server's description. Flags made for the old one may no longer fit (PublishResult.problems). */
@@ -25,7 +25,7 @@ object PublishMode:
 
 /** Feature descriptions to publish for a project in an environment. `prune`: mark the project's features that are
   * not in `features` as removed from the code (the UI shows them as "not in code"): for a publication of all of them. */
-final case class Publication(features: List[FeatureDescription], mode: PublishMode = PublishMode.Fail, prune: Boolean = false)
+final case class Publication(features: List[FeatureDescription], mode: PublishMode = PublishMode.Fail, prune: Boolean = false) derives CanEqual
 
 object Publication:
   given JsonCodec[Publication] = DeriveJsonCodec.gen
@@ -38,7 +38,7 @@ final case class PublishResult(
   unchanged: List[FeatureName] = Nil,
   removed: List[FeatureName] = Nil,
   problems: List[String] = Nil
-)
+) derives CanEqual
 
 object PublishResult:
   given JsonCodec[PublishResult] = DeriveJsonCodec.gen

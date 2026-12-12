@@ -42,6 +42,8 @@ export org.bvakulenko.abff.rules.{
   MetricEvent,
   MetricPublication,
   MetricValueType,
+  MetricBetter,
+  KindKey,
   RuleRef
 }
 
@@ -55,5 +57,13 @@ type FeatureName = org.bvakulenko.abff.rules.FeatureName
 val FeatureName: org.bvakulenko.abff.rules.FeatureName.type = org.bvakulenko.abff.rules.FeatureName
 type RuleId = org.bvakulenko.abff.rules.RuleId
 val RuleId: org.bvakulenko.abff.rules.RuleId.type = org.bvakulenko.abff.rules.RuleId
+type KindName = org.bvakulenko.abff.rules.KindName
+val KindName: org.bvakulenko.abff.rules.KindName.type = org.bvakulenko.abff.rules.KindName
+type MetricName = org.bvakulenko.abff.rules.MetricName
+val MetricName: org.bvakulenko.abff.rules.MetricName.type = org.bvakulenko.abff.rules.MetricName
+type UnitKey = org.bvakulenko.abff.rules.UnitKey
+val UnitKey: org.bvakulenko.abff.rules.UnitKey.type = org.bvakulenko.abff.rules.UnitKey
+type VariationIndex = org.bvakulenko.abff.rules.VariationIndex
+val VariationIndex: org.bvakulenko.abff.rules.VariationIndex.type = org.bvakulenko.abff.rules.VariationIndex
 type VariantKey = org.bvakulenko.abff.rules.VariantKey
 val VariantKey: org.bvakulenko.abff.rules.VariantKey.type = org.bvakulenko.abff.rules.VariantKey

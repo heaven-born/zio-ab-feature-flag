@@ -11,6 +11,11 @@
   let busy = $state(false)
 
   const defined = $derived((kinds ?? []).filter((k) => k.defined))
+  const sameKey = (a, b) => a && b && a.name === b.name && a.type === b.type
+  const keyText = (k) => `${k.name} (${k.type})`
+  /** Keys published features mark that the kind does not declare: their next publication is refused. */
+  const conflicts = (kind) => kind.keysInUse.filter((u) => !sameKey(u.key, kind.key))
+  const withConflicts = $derived(defined.filter((k) => conflicts(k).length))
   const undefinedInUse = $derived((kinds ?? []).filter((k) => !k.defined))
 
   $effect(() => {
@@ -26,10 +31,17 @@
     }
   }
 
+  /** The key a kind's form starts with: its own, else the one its published features mark (when they agree). */
+  function keyOf(kind) {
+    const key = kind?.key ?? (kind?.keysInUse?.length === 1 ? kind.keysInUse[0].key : null)
+    return { keyName: key?.name ?? '', keyType: key?.type ?? 'string' }
+  }
+
   function edit(kind, name = '') {
+    const inUse = kind ?? (kinds ?? []).find((k) => k.name === name)
     editing = kind
-      ? { name: kind.name, keyScope: kind.keyScope, description: kind.description, isNew: false, errors: [] }
-      : { name, keyScope: 'project', description: '', isNew: true, errors: [] }
+      ? { name: kind.name, keyScope: kind.keyScope, description: kind.description, ...keyOf(kind), keysInUse: kind.keysInUse, isNew: false, errors: [] }
+      : { name, keyScope: 'project', description: '', ...keyOf(inUse), keysInUse: inUse?.keysInUse ?? [], isNew: true, errors: [] }
     dialog.showModal()
   }
 
@@ -38,7 +50,8 @@
   async function save() {
     busy = true
     try {
-      kinds = await api.saveKind(editing.name.trim(), { keyScope: editing.keyScope, description: editing.description })
+      const key = editing.keyName.trim() ? { name: editing.keyName.trim(), type: editing.keyType } : null
+      kinds = await api.saveKind(editing.name.trim(), { keyScope: editing.keyScope, description: editing.description, key })
       close()
     } catch (e) {
       editing.errors = e.errors ?? [e.message]
@@ -96,17 +109,33 @@
   </div>
 {/if}
 
+{#if withConflicts.length}
+  <div class="alert warn">
+    Published features mark another key than their kind declares: their next publication is refused until the code
+    uses the declared key.
+    {#each withConflicts as k}
+      <div class="undefined-kind">
+        <code>{k.name}</code>
+        <span class="muted small">declares {k.key ? keyText(k.key) : 'no key'};
+          {conflicts(k).map((u) => `${keyText(u.key)} in ${u.features} feature${u.features > 1 ? 's' : ''} of ${u.projects.join(', ')}`).join('; ')}</span>
+        <button onclick={() => edit(k)}>Edit</button>
+      </div>
+    {/each}
+  </div>
+{/if}
+
 {#if kinds === null && !error}
   <p class="muted">Loading…</p>
 {:else if kinds && defined.length === 0}
   <div class="empty"><h2>No kinds defined yet</h2><p>Define the kinds of context your code uses: customer, account…</p></div>
 {:else if kinds}
   <table class="features">
-    <thead><tr><th>Kind</th><th>Keys</th><th>Description</th><th>Used by</th></tr></thead>
+    <thead><tr><th>Kind</th><th>Key</th><th>Ids</th><th>Description</th><th>Used by</th></tr></thead>
     <tbody>
       {#each defined as kind (kind.name)}
         <tr onclick={() => edit(kind)} title="Edit {kind.name}">
           <td class="name">{kind.name}</td>
+          <td>{#if kind.key}<code>{kind.key.name}</code> <span class="muted small">{kind.key.type}</span>{:else}<span class="muted small">none: no segments, no targets</span>{/if}</td>
           <td><span class="tag" title={SCOPES[kind.keyScope]}>{kind.keyScope === 'global' ? 'global ids' : 'per project'}</span></td>
           <td class="muted">{kind.description}</td>
           <td class="muted small">{#if kind.usedBy.length}{#each kind.usedBy as u}<div>{use(u)}</div>{/each}{:else}nothing yet{/if}</td>
@@ -128,7 +157,23 @@
         <label class="wide">Name, as the code has it <input bind:value={editing.name} placeholder="customer" autofocus /></label>
       {/if}
       <fieldset class="wide">
-        <legend>Keys</legend>
+        <legend>Key attribute</legend>
+        <div class="key-fields">
+          <label>Name <input bind:value={editing.keyName} placeholder="id" /></label>
+          <label>Type
+            <select bind:value={editing.keyType}><option value="string">string</option><option value="int">int</option></select>
+          </label>
+        </div>
+        <p class="muted small">
+          The stable id of what a context of it stands for, the same in every feature: <code>"{editing.keyName || 'id'}" -> Key(_.{editing.keyName || 'id'})</code>.
+          Segments and individual targets list its values; features may mark only it as the key. Empty: no key, so no segments of it.
+        </p>
+        {#if editing.keysInUse.length}
+          <p class="muted small">Published features mark: {editing.keysInUse.map((u) => `${keyText(u.key)} in ${u.features} feature${u.features > 1 ? 's' : ''}`).join('; ')}.</p>
+        {/if}
+      </fieldset>
+      <fieldset class="wide">
+        <legend>Ids</legend>
         {#each ['project', 'global'] as scope}
           <label class="radio" class:disabled={!editing.isNew}>
             <input type="radio" bind:group={editing.keyScope} value={scope} disabled={!editing.isNew} />

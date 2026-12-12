@@ -1,5 +1,7 @@
 package org.bvakulenko.abff.rules
 
+import org.bvakulenko.abff.rules.TestSyntax.given
+import scala.language.implicitConversions
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 
 /** Rules evaluation never gets to: matching nothing, or taken by the rules above. */

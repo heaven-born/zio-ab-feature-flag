@@ -88,7 +88,10 @@ export const api = {
   /** Makes the local metrics of that name one global metric, their projects its sources. */
   promoteMetric: (name) => request('POST', `/metrics/${e(name)}/promote`),
   deleteGlobalMetric: (name) => request('DELETE', `/metrics/${e(name)}`),
-  /** { strictMetrics }: publications may only name defined metrics. */
+  /** Events the server refused, by service and reason: [{ service, reason, events, firstAt, lastAt }]. */
+  rejections: (project, env) => request('GET', `${scope(project, env)}/events/rejections`),
+  clearRejections: (project, env) => request('DELETE', `${scope(project, env)}/events/rejections`),
+  /** { strictMetrics, hashUnitKeys }: publications may only name defined metrics; SDKs hash unit keys. */
   organizationSettings: () => request('GET', '/organization/settings'),
   saveOrganizationSettings: (settings) => request('PUT', '/organization/settings', settings),
   /** Experiments: all of them, or a feature's. */

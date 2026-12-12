@@ -51,6 +51,9 @@ lazy val root = (project in file("."))
 lazy val rulesValidator = (project in file("scala-rules-validator"))
   .settings(
     name := "scala-rules-validator",
+    // The model and the server compare only what can be equal: a KindName with a String, or a MetricName with a
+    // KindName, does not compile (opaque types are Strings underneath)
+    scalacOptions += "-language:strictEquality",
     idePackagePrefix := Some("org.bvakulenko.abff.rules"),
     libraryDependencies += "dev.zio" %% "zio-json" % zioJsonVersion,
     zioTest
@@ -92,6 +95,7 @@ lazy val backend = (project in file("backend"))
   .dependsOn(rulesValidator)
   .settings(
     name := "abff-backend",
+    scalacOptions += "-language:strictEquality",
     idePackagePrefix := Some("org.bvakulenko.abff.backend"),
     publish / skip := true,
     run / fork := true,

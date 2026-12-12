@@ -6,7 +6,7 @@ import zio.{Duration, Schedule, Task, ZIO, ZLayer}
 
 import java.sql.Connection
 
-final case class DbConfig(url: String, user: String, password: String)
+final case class DbConfig(url: String, user: String, password: String) derives CanEqual
 
 object DbConfig:
   def fromEnv: DbConfig =

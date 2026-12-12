@@ -35,6 +35,18 @@
     }
   }
 
+  async function setHashed(hashed) {
+    if (!confirm(`Every SDK must then send ${hashed ? 'hashed' : 'raw'} unit keys (hashUnitKeys = ${hashed}): batches of the others are refused. Change it?`)) {
+      settings = { ...settings }
+      return
+    }
+    try {
+      settings = await api.saveOrganizationSettings({ ...settings, hashUnitKeys: hashed })
+    } catch (e) {
+      error = e.message
+    }
+  }
+
   async function setStrict(strict) {
     try {
       settings = await api.saveOrganizationSettings({ ...settings, strictMetrics: strict })
@@ -95,6 +107,12 @@
     <input type="checkbox" checked={settings.strictMetrics} onchange={(e) => setStrict(e.currentTarget.checked)} />
     <span><b>Only defined metrics</b>: publications may only name metrics defined already (global here, local on a
       project's Metrics page, or by the API); an unknown name is refused instead of becoming a local metric.</span>
+  </label>
+  <label class="check-label strict">
+    <input type="checkbox" checked={settings.hashUnitKeys} onchange={(e) => setHashed(e.currentTarget.checked)} />
+    <span><b>Hashed unit keys</b>: SDKs send a hash of the kind and the key, never the ids themselves. The same for every
+      service (<code>hashUnitKeys</code> of its AnalyticsConfig): hashed and raw keys never join, so a batch sent the other
+      way is refused.</span>
   </label>
 {/if}
 

@@ -3,11 +3,11 @@ package org.bvakulenko.abff.rules
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
 /** A field as a rule author (UI, server) sees it: referenced in rules as `kind.name`, or as `name` when unambiguous.
-  * `type` is one of the FieldType names: int, double, string, date, list[...].
+  * `type`: its FieldType (in JSON its name: int, double, string, date, list[...]).
   * `key` marks the key attribute of its kind: a stable id of the entity (at most one per kind), which a UI
   * highlights and percentage rollouts bucket by. */
-final case class FieldDescriptor(kind: String, name: String, `type`: String, key: Boolean = false):
-  def qualifiedName: String = FieldDescriptor.qualified(kind, name)
+final case class FieldDescriptor(kind: KindName, name: String, `type`: FieldType, key: Boolean = false) derives CanEqual:
+  def qualifiedName: String = FieldDescriptor.qualified(kind.value, name)
 
 object FieldDescriptor:
 
@@ -34,28 +34,77 @@ object FieldDescriptor:
 
 /** One feature case for a server and UI: its variations, and every field its rules may use
   * (the feature's own fields and those of the ambient context). */
-final case class FeatureDescription(feature: FeatureName, variation: VariationDescription, fields: List[FieldDescriptor])
+final case class FeatureDescription(feature: FeatureName, variation: VariationDescription, fields: List[FieldDescriptor]) derives CanEqual
 
 object FeatureDescription:
   given JsonCodec[FeatureDescription] = DeriveJsonCodec.gen
 
-/** The field type names of FieldDescriptor.`type`, and which literals fit them. */
+  private val Identifier = "[A-Za-z_][A-Za-z0-9_]*".r
+
+  /** What a server checks of a description it is given (the SDK's are right by construction; other clients'
+    * may not be): an enum has distinct values, others none; the fallback is a value of the variation type; fields
+    * have valid names and types, each once. */
+  def check(f: FeatureDescription): List[String] =
+    val what = f.feature.value
+    val v = f.variation
+    val enumErrors =
+      if v.`type` == VariationTypeName.EnumType then
+        Option.when(v.values.isEmpty)(s"$what: an enum without values").toList ++
+          Option.when(v.values.distinct.size != v.values.size)(s"$what: the enum has a value twice").toList ++
+          v.values.filterNot(Identifier.matches).map(x => s"$what: '$x' is not an enum value (an identifier)")
+      else Option.when(v.values.nonEmpty)(s"$what: only an enum has values").toList
+    val fallbackErrors = VariationTypeName.fits(v.`type`, v.fallback, v.values).left.toOption
+      .map(e => s"$what: its fallback ${v.fallback} is not a ${v.`type`} value: $e").toList
+    val fieldErrors = f.fields.flatMap { x =>
+        Option.unless(Identifier.matches(x.name))(s"$what: '${x.name}' is not an attribute name").toList ++
+        Option.when(x.key && KindKey.Type.of(x.`type`).isEmpty)(
+          s"$what: ${x.qualifiedName} is a key, so string or int, not ${x.`type`}"
+        ).toList
+    } ++ f.fields.groupBy(x => x.kind -> x.name).collect {
+      case ((kind, name), same) if same.size > 1 => s"$what: field ${FieldDescriptor.qualified(kind.value, name)} is described twice"
+    }
+    enumErrors ++ fallbackErrors ++ fieldErrors
+
+/** The type of a field: int, double, string, date (java.time.LocalDate, its literals strings as "2025-01-31"), or a
+  * list of one of them. In JSON its name: "int", "list[string]". */
+enum FieldType derives CanEqual:
+  case IntType, DoubleType, StringType, DateType
+  case ListOf(element: FieldType)
+
+  def name: String = this match
+    case IntType           => "int"
+    case DoubleType        => "double"
+    case StringType        => "string"
+    case DateType          => "date"
+    case ListOf(element)   => s"list[${element.name}]"
+
+  override def toString: String = name
+
 object FieldType:
 
-  val IntType = "int"
-  val DoubleType = "double"
-  val StringType = "string"
-  /** java.time.LocalDate; its literals are strings as "2025-01-31". */
-  val DateType = "date"
+  def parse(name: String): Either[String, FieldType] = name match
+    case "int"    => Right(IntType)
+    case "double" => Right(DoubleType)
+    case "string" => Right(StringType)
+    case "date"   => Right(DateType)
+    case list if list.startsWith("list[") && list.endsWith("]") =>
+      parse(list.stripPrefix("list[").stripSuffix("]")).map(ListOf(_))
+    case other => Left(s"Unknown field type '$other': int, double, string, date or list[...]")
 
-  def isList(fieldType: String): Boolean = fieldType.startsWith("list[") && fieldType.endsWith("]")
+  given JsonCodec[FieldType] = JsonCodec.string.transformOrFail(parse, _.name)
 
-  def elementOf(listType: String): String = listType.stripPrefix("list[").stripSuffix("]")
+  def isList(fieldType: FieldType): Boolean = fieldType match
+    case ListOf(_) => true
+    case _         => false
 
-  def listOf(element: String): String = s"list[$element]"
+  def elementOf(listType: FieldType): FieldType = listType match
+    case ListOf(element) => element
+    case other           => other
+
+  def listOf(element: FieldType): FieldType = ListOf(element)
 
   /** The literal as a value of the type: an int literal also fits a double field (as a double). */
-  def literal(fieldType: String, value: Literal): Either[String, Literal] =
+  def literal(fieldType: FieldType, value: Literal): Either[String, Literal] =
     (fieldType, value) match
       case (IntType, int: Literal.IntValue)                => Right(int)
       case (IntType, _)                                    => Left("Expected Int")
@@ -69,6 +118,4 @@ object FieldType:
           .toRight(s"Expected a date as \"2025-01-31\", got \"$text\"")
       case (DateType, date: Literal.DateValue)             => Right(date)
       case (DateType, _)                                   => Left("Expected a date as \"2025-01-31\"")
-      case (list, _) if list.startsWith("list[")           =>
-        Left("a list cannot be compared with a value: use contains")
-      case (other, _)                                      => Left(s"Unknown field type '$other'")
+      case (ListOf(_), _)                                  => Left("a list cannot be compared with a value: use contains")

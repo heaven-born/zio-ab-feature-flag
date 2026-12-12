@@ -5,7 +5,7 @@ import zio.json.ast.Json
 
 /** What a flag serves for a context, and why: the variation, by its index and its key, and its value. `reason`: Off,
   * TargetMatch, RuleMatch (with ruleIndex, from 0) or Fallthrough. */
-final case class Evaluation(variation: Int, variant: VariantKey, value: Json, reason: String, ruleIndex: Option[Int], inExperiment: Boolean)
+final case class Evaluation(variation: Int, variant: VariantKey, value: Json, reason: String, ruleIndex: Option[Int], inExperiment: Boolean) derives CanEqual
 
 object Evaluation:
   given JsonCodec[Evaluation] = DeriveJsonCodec.gen
@@ -17,10 +17,10 @@ object Evaluation:
 object FlagEvaluator:
 
   def evaluate(feature: FeatureName, flag: CheckedFlag, context: Map[String, Json]): Evaluation =
-    def result(variation: Int, reason: String, rule: Option[Int] = None, inExperiment: Boolean = false) =
-      Evaluation(variation, flag.keys(variation), flag.variations(variation), reason, rule, inExperiment)
+    def result(variation: VariationIndex, reason: String, rule: Option[Int] = None, inExperiment: Boolean = false) =
+      Evaluation(variation.value, flag.keys(variation.value), flag.variations(variation.value), reason, rule, inExperiment)
 
-    def serve(served: CheckedServe): (Int, Boolean) =
+    def serve(served: CheckedServe): (VariationIndex, Boolean) =
       served match
         case CheckedServe.Fixed(variation) => variation -> false
         case CheckedServe.Percentage(bucketBy, weights, seed, experiment) =>

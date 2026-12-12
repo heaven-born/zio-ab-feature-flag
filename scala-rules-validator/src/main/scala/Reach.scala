@@ -7,7 +7,7 @@ import zio.json.ast.Json
   *  - Never: no context matches its condition (`age < 18 and age >= 18`);
   *  - Shadowed: every context it matches is taken by rules above it first (`by`: their indexes, from 0).
   * Never and Shadowed are only said when proven; what cannot be decided (two regular expressions...) is Reached. */
-enum Reach:
+enum Reach derives CanEqual:
   case Reached
   case Never
   case Shadowed(by: List[Int])
@@ -40,7 +40,7 @@ object Reach:
     * `givers`, the rules above before the edit that took contexts no rule above takes after. A rule is left out only
     * when that is proven (it meets no context of the audience, or the other side's rules take all it does); one that
     * did not type-check (None) always counts. `target`: the condition of the rule; None for the default rule. */
-  final case class AudienceChange(takers: List[Int], givers: List[Int]):
+  final case class AudienceChange(takers: List[Int], givers: List[Int]) derives CanEqual:
     def none: Boolean = takers.isEmpty && givers.isEmpty
 
   def audience(before: List[Option[CheckedRule]], after: List[Option[CheckedRule]], target: Option[CheckedRule]): AudienceChange =

@@ -1,6 +1,9 @@
 package org.bvakulenko.abff.rules
 
+import zio.json.DecoderOps
 import zio.json.ast.Json
+import org.bvakulenko.abff.rules.TestSyntax.given
+import scala.language.implicitConversions
 import zio.test.{Spec, ZIOSpecDefault, assertTrue, suite, test}
 
 import scala.language.implicitConversions
@@ -34,7 +37,7 @@ object FlagCheckerSpec extends ZIOSpecDefault:
   def spec: Spec[Any, Nothing] = suite("FlagChecker")(
     test("accepts a valid flag, with its rules type-checked") {
       val checked = FlagChecker.check(good, feature)
-      assertTrue(checked.map(_.rules.map(_._2)) == Right(List(CheckedServe.Fixed(1))))
+      assertTrue(checked.map(_.rules.map(_._2)) == Right(List(CheckedServe.Fixed(VariationIndex(1)))))
     },
     test("reports every problem: variation types, rules, variation indices") {
       val bad = good.copy(
@@ -62,21 +65,23 @@ object FlagCheckerSpec extends ZIOSpecDefault:
           FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("age"))),
           FlagRule("age >= 18", rollout(0 -> 100000).copy(bucketBy = Some("nope"))),
           FlagRule("age >= 18", rollout(0 -> 100000, 1 -> 0).copy(experiment = true, control = Some[VariantKey](1)))
-        ),
-        fallthrough = Serve(Some[VariantKey](0), Some(rollout(0 -> 100000)))
+        )
       )
       assertTrue(
         FlagChecker.check(byKey, feature).map(_.fallthrough) ==
-          Right(CheckedServe.Percentage(feature.fields.head, List(CheckedWeight(0, 50000), CheckedWeight(1, 50000)), None, false)),
+          Right(CheckedServe.Percentage(feature.fields.head, List(CheckedWeight(VariationIndex(0), 50000), CheckedWeight(VariationIndex(1), 50000)), None, false)),
         FlagChecker.check(bad, feature) == Left(
           List(
             "Rule 1 rollout weight 1: no variation '3'",
             "Rule 1 rollout: weights sum to 90000, not 100000 (100%)",
             "Rule 3 rollout: Unknown field 'nope'",
-            "Rule 4 rollout: the control, variation '1', has no share of the rollout",
-            "Fallthrough: serves either a variation or a rollout"
+            "Rule 4 rollout: the control, variation '1', has no share of the rollout"
           )
-        )
+        ),
+        // Serving both, or neither, is not a Serve: its JSON is refused
+        """{"variation": "0", "rollout": {"weights": []}}""".fromJson[Serve].isLeft,
+        """{}""".fromJson[Serve].isLeft,
+        """{"rule": "age > 1"}""".fromJson[FlagRule].isLeft
       )
     },
     test("buckets as LaunchDarkly does") {

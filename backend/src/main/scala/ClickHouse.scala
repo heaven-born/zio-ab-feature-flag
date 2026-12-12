@@ -7,7 +7,7 @@ import java.net.{URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets
 
-final case class ClickHouseConfig(url: String, database: String, user: String, password: String)
+final case class ClickHouseConfig(url: String, database: String, user: String, password: String) derives CanEqual
 
 object ClickHouseConfig:
   def fromEnv: ClickHouseConfig =

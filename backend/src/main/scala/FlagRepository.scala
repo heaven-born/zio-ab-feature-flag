@@ -1,14 +1,14 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FlagConfig, ProjectName, Segment}
+import org.bvakulenko.abff.rules.{EnvironmentName, FeatureDescription, FeatureName, FieldType, FlagConfig, KindKey, KindName, ProjectName, Segment}
 import zio.json.{DecoderOps, EncoderOps}
 import zio.{Task, ZLayer}
 
 import java.sql.{Connection, PreparedStatement, ResultSet}
 import scala.collection.mutable.ListBuffer
 
-final case class StoredFeature(description: FeatureDescription, publishedAt: String, removedAt: Option[String])
-final case class StoredFlag(config: FlagConfig, version: Long, updatedAt: String)
+final case class StoredFeature(description: FeatureDescription, publishedAt: String, removedAt: Option[String]) derives CanEqual
+final case class StoredFlag(config: FlagConfig, version: Long, updatedAt: String) derives CanEqual
 
 /** Projects and environments; features (as published), flags (as the UI saves them) and segments, as JSON in
   * Postgres. Features, flags and segments belong to a project and an environment. */
@@ -165,30 +165,77 @@ final class FlagRepository(db: Db):
   /** The kinds of context of the organization. */
   def kinds: Task[List[ContextKindEntry]] =
     db.transaction(c =>
-      rows(c.prepareStatement("select name, key_scope, description from context_kinds order by name"))(r =>
-        ContextKindEntry(r.getString(1), r.getString(2), r.getString(3))
+      rows(c.prepareStatement("select name, key_scope, description, key_name, key_type from context_kinds order by name"))(r =>
+        ContextKindEntry(
+          KindName(r.getString(1)),
+          KeyScope.parse(r.getString(2)).fold(e => throw IllegalStateException(e), identity),
+          r.getString(3),
+          Option(r.getString(4)).map(KindKey(_, keyType(r.getString(5)).getOrElse(throw IllegalStateException(s"Key type ${r.getString(5)}"))))
+        )
       )
     )
+
+  private def keyType(name: String): Option[KindKey.Type] = FieldType.parse(name).toOption.flatMap(KindKey.Type.of)
 
   /** Creates or edits a kind; its key scope is only written when it is created. */
   def saveKind(kind: ContextKindEntry): Task[Unit] =
     db.transaction { c =>
       val statement = c.prepareStatement(
-        """insert into context_kinds (name, key_scope, description) values (?, ?, ?)
-          |on conflict (name) do update set description = excluded.description""".stripMargin
+        """insert into context_kinds (name, key_scope, description, key_name, key_type) values (?, ?, ?, ?, ?)
+          |on conflict (name) do update
+          |set description = excluded.description, key_name = excluded.key_name, key_type = excluded.key_type""".stripMargin
       )
-      statement.setString(1, kind.name)
-      statement.setString(2, kind.keyScope)
+      statement.setString(1, kind.name.value)
+      statement.setString(2, kind.keyScope.name)
       statement.setString(3, kind.description)
+      statement.setString(4, kind.key.map(_.name).orNull)
+      statement.setString(5, kind.key.map(_.`type`.field.name).orNull)
       statement.executeUpdate()
     }
 
-  def deleteKind(name: String): Task[Boolean] =
-    db.transaction(c => delete(c, "delete from context_kinds where name = ?", name))
+  /** The key attributes published features (not removed) mark, by kind. */
+  def kindKeysInUse: Task[Map[KindName, List[KindKeyUse]]] =
+    db.transaction { c =>
+      rows(c.prepareStatement(
+        """select x ->> 'kind', x ->> 'name', x ->> 'type', count(distinct f.project || '/' || f.environment || '/' || f.name)::int,
+          |       array_agg(distinct f.project order by f.project)
+          |from features f, jsonb_array_elements(f.description -> 'fields') x
+          |where f.removed_at is null and (x ->> 'key')::boolean is true
+          |group by 1, 2, 3 order by 1, 4 desc""".stripMargin
+      ))(r =>
+        // A key of a type no key may have (published before keys were checked) is not listed: its feature is refused anyway
+        for
+          kind <- KindName.parse(r.getString(1)).toOption
+          tpe  <- keyType(r.getString(3))
+        yield kind -> KindKeyUse(KindKey(r.getString(2), tpe), r.getInt(4), r.getArray(5).getArray.asInstanceOf[Array[String]].toList)
+      ).flatten.groupMap(_._1)(_._2)
+    }
+
+  /** The segments of a kind, in every project and environment: (project, environment, segment). */
+  def segmentsOfKind(kind: KindName): Task[List[(String, String, Segment)]] =
+    db.transaction { c =>
+      val statement = c.prepareStatement("select project, environment, segment::text from segments where segment ->> 'kind' = ? order by 1, 2")
+      statement.setString(1, kind.value)
+      rows(statement)(r => (r.getString(1), r.getString(2), decode[Segment](r.getString(3))))
+    }
+
+  /** The metrics measured on a kind: global ones, and local ones as project/name. */
+  def metricsOfKind(kind: KindName): Task[List[String]] =
+    db.transaction { c =>
+      val statement = c.prepareStatement(
+        "select name from metrics where unit_kind = ? union all select project || '/' || name from project_metrics where unit_kind = ? order by 1"
+      )
+      statement.setString(1, kind.value)
+      statement.setString(2, kind.value)
+      rows(statement)(_.getString(1))
+    }
+
+  def deleteKind(name: KindName): Task[Boolean] =
+    db.transaction(c => delete(c, "delete from context_kinds where name = ?", name.value))
 
   /** Where every kind is used, by kind: published features (not removed), metrics and segments, per project and
     * environment. */
-  def kindUses: Task[Map[String, List[KindUse]]] =
+  def kindUses: Task[Map[KindName, List[KindUse]]] =
     db.transaction { c =>
       def counts(sql: String) = rows(c.prepareStatement(sql))(r => (r.getString(1), r.getString(2), r.getString(3)) -> r.getInt(4)).toMap
       val features = counts(
@@ -205,9 +252,9 @@ final class FlagRepository(db: Db):
       )
       val segments = counts("select segment ->> 'kind', project, environment, count(*)::int from segments group by 1, 2, 3")
       (features.keySet ++ metrics.keySet ++ segments.keySet).toList.sorted
-        .map { key =>
+        .flatMap { key =>
           val (kind, project, environment) = key
-          kind -> KindUse(project, environment, features.getOrElse(key, 0), metrics.getOrElse(key, 0), segments.getOrElse(key, 0))
+          KindName.parse(kind).toOption.map(_ -> KindUse(project, environment, features.getOrElse(key, 0), metrics.getOrElse(key, 0), segments.getOrElse(key, 0)))
         }
         .groupMap(_._1)(_._2)
     }

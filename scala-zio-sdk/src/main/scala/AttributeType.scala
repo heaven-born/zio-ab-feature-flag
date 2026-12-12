@@ -5,7 +5,7 @@ import org.objectweb.asm.{Opcodes, Type}
 /** A type an attribute can have, and how the generated context classes and predicates handle it. */
 trait AttributeType[A]:
   /** The type's name for rule authors: int, double, string, date, list[...]. */
-  def name: String
+  def name: FieldType
   /** JVM type of the context getter. */
   def asmType: Type
   /** Return instruction of the context getter. */

@@ -47,7 +47,7 @@ object ShopFixtures:
 
   /** Qualified field name -> type name of a feature case's context. */
   def fieldsOf(feature: ShopFeatures[?, ?]): Map[String, String] =
-    schemas.schema(feature.ordinal).fields.map(f => f.qualifiedName -> f.attributeType.name).toMap
+    schemas.schema(feature.ordinal).fields.map(f => f.qualifiedName -> f.attributeType.name.name).toMap
 
   /** A rule as it comes from the server, parsed, checked and compiled for a feature case. */
   def rule(feature: ShopFeatures[?, ?], text: String): Either[String, CompiledPredicate] =

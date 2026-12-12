@@ -1,5 +1,7 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import org.bvakulenko.zio.abff.featuretest.TestSyntax.given
+import scala.language.implicitConversions
 import org.bvakulenko.zio.abff.FeatureName
 import org.bvakulenko.zio.abff.{Attribute, ContextKind, EvaluationReason, Feature, FeatureService, FeatureServiceLive, FlagChecker, FlagConfig, FlagRule, Key, Segment, Serve, Target, VariationType}
 import org.bvakulenko.zio.abff.flag.{FlagStoreLive, TestFlags}
@@ -125,7 +127,7 @@ object TargetingSpec extends ZIOSpecDefault:
         a <- service(flag("Light", "Dark"))()(Look).variation(anna)
         b <- service(flag("Light", "Dark"))()(Look).variation(bob)
       yield assertTrue(
-        look.variation.`type` == "enum",
+        look.variation.`type`.name == "enum",
         look.variation.values == List("Light", "Dark", "Contrast"),
         look.variation.fallback == Json.Str("Light"),
         a == Theme.Dark,

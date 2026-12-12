@@ -52,7 +52,7 @@ final class FeatureServiceLive[FF[T, V] <: Feature[T, V], C: Tag](
             val variationType = schemas.variationType(index)
             val context = HookContext(
               schemas.name(index),
-              variationType.name,
+              variationType.name.name,
               v.fallback,
               FeatureServiceLive.Provider,
               variationType.encode,

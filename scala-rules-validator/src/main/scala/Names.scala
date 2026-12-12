@@ -48,6 +48,64 @@ object FeatureName:
   given Ordering[FeatureName] = Ordering.String
   given CanEqual[FeatureName, FeatureName] = CanEqual.derived
 
+/** A kind of context (customer, account): the KIND of `ContextKind[T, KIND]`, defined once for the organization. */
+opaque type KindName = String
+
+object KindName:
+  private val Pattern = "[A-Za-z_][A-Za-z0-9_]{0,63}".r
+  def parse(name: String): Either[String, KindName] =
+    Either.cond(Pattern.matches(name), name, s"'$name' is not a valid kind: letters, digits and '_'")
+  def apply(name: String): KindName = Names.orThrow(parse(name))
+  extension (name: KindName) def value: String = name
+  given JsonCodec[KindName] = JsonCodec.string.transformOrFail(parse, identity)
+  given JsonFieldEncoder[KindName] = JsonFieldEncoder.string
+  given JsonFieldDecoder[KindName] = JsonFieldDecoder.string.mapOrFail(parse)
+  given Ordering[KindName] = Ordering.String
+  given CanEqual[KindName, KindName] = CanEqual.derived
+
+/** A metric (Revenue, CheckoutCompleted): the name of its case in the code, local to a project or global. */
+opaque type MetricName = String
+
+object MetricName:
+  private val Pattern = "[A-Za-z_][A-Za-z0-9_]{0,127}".r
+  def parse(name: String): Either[String, MetricName] =
+    Either.cond(Pattern.matches(name), name, s"'$name' is not a valid metric name: a Scala identifier")
+  def apply(name: String): MetricName = Names.orThrow(parse(name))
+  extension (name: MetricName) def value: String = name
+  given JsonCodec[MetricName] = JsonCodec.string.transformOrFail(parse, identity)
+  given JsonFieldEncoder[MetricName] = JsonFieldEncoder.string
+  given JsonFieldDecoder[MetricName] = JsonFieldDecoder.string.mapOrFail(parse)
+  given Ordering[MetricName] = Ordering.String
+  given CanEqual[MetricName, MetricName] = CanEqual.derived
+
+/** The key of a unit as analytics carry it: hashed from its kind and key by the SDK (or the raw key, when the
+  * organization does not hash them). Never the raw key by mistake: only `UnitKey.of` makes one. */
+opaque type UnitKey = String
+
+object UnitKey:
+  /** The unit key of a kind and a key: their hash (the first 16 bytes of `sha256(kind|key)`, hex), or the key itself
+    * unless `hashed`. */
+  def of(kind: KindName, key: String, hashed: Boolean): UnitKey =
+    if !hashed then key
+    else
+      val digest = java.security.MessageDigest.getInstance("SHA-256").digest(s"$kind|$key".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      digest.iterator.take(16).map(b => f"${b & 0xff}%02x").mkString
+  /** A unit key as received (events, the server). */
+  def received(key: String): UnitKey = key
+  extension (key: UnitKey) def value: String = key
+  given JsonCodec[UnitKey] = JsonCodec.string
+  given CanEqual[UnitKey, UnitKey] = CanEqual.derived
+
+/** A variation of a checked flag by its position in CheckedFlag.variations: only FlagChecker makes one, from a key the
+  * flag has, so it always points at a variation (a plain Int could be any number, or a rule's index). */
+opaque type VariationIndex = Int
+
+object VariationIndex:
+  private[rules] def apply(index: Int): VariationIndex = index
+  extension (index: VariationIndex) def value: Int = index
+  given Ordering[VariationIndex] = Ordering.Int
+  given CanEqual[VariationIndex, VariationIndex] = CanEqual.derived
+
 /** The stable id of a rule of a flag (FlagRule.id): it stays while the rule lives, wherever the rule moves. */
 opaque type RuleId = String
 
@@ -107,3 +165,7 @@ private object Names:
     Either.cond(Lowercase.matches(name), name, s"'$name' is not a valid $what name: lowercase letters, digits and '-'")
 
   def orThrow[A](parsed: Either[String, A]): A = parsed.fold(e => throw IllegalArgumentException(e), identity)
+
+/** JSON values (variations, fallbacks, context values) compare by value; with strict equality (the build's), this
+  * says so. Elsewhere: `import org.bvakulenko.abff.rules.jsonEquality`. */
+given jsonEquality: CanEqual[zio.json.ast.Json, zio.json.ast.Json] = CanEqual.derived

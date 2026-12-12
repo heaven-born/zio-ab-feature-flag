@@ -29,6 +29,12 @@
   const served = $derived((saved?.weights ?? []).filter((w) => w.weight > 0).map((w) => w.variation))
   const key = $derived(keyField(fields))
   const keyLabel = $derived(key ? `${key.kind}.${key.name}` : 'the key')
+  // Metrics identify a unit by the key of its kind: the rollout must bucket by a key attribute
+  const bucketField = $derived(saved?.bucketBy
+    ? fields.find((f) => `${f.kind}.${f.name}` === saved.bucketBy || (!saved.bucketBy.includes('.') && f.name === saved.bucketBy))
+    : key)
+  const notKey = $derived(saved && !bucketField?.key)
+  const kindKey = $derived(bucketField && fields.find((f) => f.kind === bucketField.kind && f.key))
 
   /** A new experiment, or `experiment` (stopped) again: reshuffled by default, so units do not carry what they saw. */
   export function open(experiment = null) {
@@ -189,10 +195,16 @@
   {:else}
     <div class="alert warn">The rule serves no percentage rollout now: give it one and save, then start.</div>
   {/if}
+  {#if notKey}
+    <div class="alert error">
+      The rollout buckets by {saved.bucketBy ?? 'nothing'}, not by a key: metrics identify units by the key of their kind, so
+      nothing would join. Change Bucket by to {kindKey ? `${kindKey.kind}.${kindKey.name}` : 'a key attribute'} in the rollout and save.
+    </div>
+  {/if}
   {#if error}<div class="alert error">{error}</div>{/if}
   <div class="modal-actions">
     <button onclick={() => dialog.close()}>Cancel</button>
-    <button class="primary" disabled={busy || !planned || primaryMisfit || (!again && (!form.name.trim() || !form.primary))} onclick={start}>
+    <button class="primary" disabled={busy || !planned || primaryMisfit || notKey || (!again && (!form.name.trim() || !form.primary))} onclick={start}>
       {again ? 'Run again' : 'Start'}
     </button>
   </div>

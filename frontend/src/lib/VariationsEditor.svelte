@@ -22,7 +22,6 @@
     config.variations.push(initial)
   }
 
-  const KEY_TITLE = 'The key of this variation: what the SDK reports as its variant, and what rules, experiments and their results name it by. It stays with the variation, whatever its value or position.'
 
   function setNumber(i, text, parse) {
     const n = parse(text)
@@ -34,7 +33,7 @@
   <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
   {#if isEnumList(config.variations, values)}
     <div class="boolean-variations">
-      {#each values as value}<span class="bool enum" title="Key: {config.keys?.[config.variations.indexOf(value)] ?? ''}"><span class="swatch" style="background: {colorOf(config.variations.indexOf(value))}"></span>{value}</span>{/each}
+      {#each values as value}<span class="bool enum"><span class="swatch" style="background: {colorOf(config.variations.indexOf(value))}"></span>{value}</span>{/each}
       {#if colorsHref && config.variations.length > 0}<a class="small colors-link" href={colorsHref}>Change colors</a>{/if}
     </div>
   {:else}
@@ -50,8 +49,8 @@
   <!-- A boolean flag serves false or true: nothing to add, remove or edit -->
   {#if isStandardBoolean(config.variations)}
     <div class="boolean-variations">
-      <span class="bool false" title="Key: {config.keys?.[0] ?? ''}"><span class="swatch" style="background: {colorOf(0)}"></span>false</span>
-      <span class="bool true" title="Key: {config.keys?.[1] ?? ''}"><span class="swatch" style="background: {colorOf(1)}"></span>true</span>
+      <span class="bool false"><span class="swatch" style="background: {colorOf(0)}"></span>false</span>
+      <span class="bool true"><span class="swatch" style="background: {colorOf(1)}"></span>true</span>
       {#if colorsHref && config.variations.length > 0}<a class="small colors-link" href={colorsHref}>Change colors</a>{/if}
     </div>
   {:else}
@@ -70,7 +69,7 @@
   <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
   {#if isEnumList(config.variations, values)}
     <div class="boolean-variations">
-      {#each values as value}<span class="bool enum" title="Key: {config.keys?.[config.variations.indexOf(value)] ?? ''}"><span class="swatch" style="background: {colorOf(config.variations.indexOf(value))}"></span>{value}</span>{/each}
+      {#each values as value}<span class="bool enum"><span class="swatch" style="background: {colorOf(config.variations.indexOf(value))}"></span>{value}</span>{/each}
       {#if colorsHref && config.variations.length > 0}<a class="small colors-link" href={colorsHref}>Change colors</a>{/if}
     </div>
   {:else}
@@ -96,7 +95,6 @@
       {:else}
         <JsonInput {value} onchange={(v) => (config.variations[i] = v)} />
       {/if}
-      <code class="variant-key" title={KEY_TITLE}>{config.keys?.[i] ?? ''}</code>
       <button
         class="icon"
         disabled={config.variations.length === 1 || isReferenced(config, i)}

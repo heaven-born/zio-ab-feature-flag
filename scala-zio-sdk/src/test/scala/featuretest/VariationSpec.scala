@@ -1,5 +1,7 @@
 package org.bvakulenko.zio.abff.featuretest
 
+import org.bvakulenko.zio.abff.featuretest.TestSyntax.given
+import scala.language.implicitConversions
 import org.bvakulenko.zio.abff.FeatureName
 import org.bvakulenko.zio.abff.{VariantKey, ContextKind, ErrorKind, EvaluationDetail, EvaluationReason, FeatureDescription, FieldDescriptor, FlagConfig, FlagRule, Key, Rollout, Serve, VariationDescription, WeightedVariation}
 import zio.json.ast.Json
@@ -7,7 +9,7 @@ import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFeatures.*
 import ShopFixtures.*
 
-import org.bvakulenko.zio.abff.{EvaluationHook, ExperimentUnit, FeatureServiceLive, HookContext, MetricDescription, RuleId, RuleRef}
+import org.bvakulenko.zio.abff.{EvaluationHook, ExperimentUnit, FeatureServiceLive, HookContext, KindName, MetricDescription, MetricName, RuleId, RuleRef}
 import org.bvakulenko.zio.abff.analytics.Analytics
 import org.bvakulenko.zio.abff.flag.FlagStoreLive
 
@@ -398,9 +400,9 @@ object VariationSpec extends ZIOSpecDefault:
         for
           exposures <- Ref.make(Vector.empty[String])
           recorder = new Analytics:
-                       def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: String, unitKey: String) =
+                       def exposure(feature: FeatureName, rule: RuleRef, variant: VariantKey, unitKind: KindName, unitKey: String) =
                          exposures.update(_ :+ s"$feature ${rule.value} ${variant.value} $unitKind $unitKey")
-                       def metric(metric: String, unitKind: String, unitKey: String, value: Option[Double]) = ZIO.unit
+                       def metric(metric: MetricName, unitKind: KindName, unitKey: String, value: Option[Double]) = ZIO.unit
                        def publishMetrics(metrics: List[MetricDescription]) = ZIO.unit
           offers = FeatureServiceLive[OfferFeatures, RequestContext](schemas, FlagStoreLive(Map(layout)), hooks = List(Analytics.hook(recorder)))
           adult <- offers(OfferFeatures.Layout).variationDetail(adult)

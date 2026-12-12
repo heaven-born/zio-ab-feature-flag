@@ -3,7 +3,7 @@ package org.bvakulenko.abff.rules
 import java.time.LocalDate
 
 /** Comparison operators of rules. */
-enum CompareOp:
+enum CompareOp derives CanEqual:
   case Eq, NotEq, Gt, Gte, Lt, Lte
 
   def holds(comparison: Int): Boolean =
@@ -17,11 +17,11 @@ enum CompareOp:
 
 /** String operators of rules: `name startsWith "a"`, `email endsWith "@acme.com"`, `name matches "^a.*z$"`
   * (a regular expression found anywhere in the value, as in LaunchDarkly). */
-enum StringOp:
+enum StringOp derives CanEqual:
   case StartsWith, EndsWith, Matches
 
 /** A literal of a rule. A date is written as a string ("2025-01-31") and becomes a DateValue for a date field. */
-enum Literal:
+enum Literal derives CanEqual:
   case IntValue(value: Int)
   case DoubleValue(value: Double)
   case StringValue(value: String)

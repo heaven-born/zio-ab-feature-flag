@@ -6,25 +6,36 @@ import zio.json.ast.Json
 /** The variations of a feature, as the SDK describes them: the type of every variation value and the fallback the
   * code serves when the flag cannot be evaluated (no flag, a flag that does not fit, an error). `values`: for an enum, its values (the
   * names of its cases, in their order); the only values its variations may have. */
-final case class VariationDescription(`type`: String, fallback: Json, values: List[String] = Nil)
+final case class VariationDescription(`type`: VariationTypeName, fallback: Json, values: List[String] = Nil) derives CanEqual
 
 object VariationDescription:
   given JsonCodec[VariationDescription] = DeriveJsonCodec.gen
 
-/** The variation type names of VariationDescription.`type`, and which JSON values fit them. */
+/** The type of the variations of a feature. In JSON its name: "boolean", "string", "int", "double", "json" (any JSON
+  * value; its shape is checked by the SDK when it decodes it), "enum" (one of a fixed list of strings: the cases of a
+  * Scala enum, VariationDescription.values). */
+enum VariationTypeName derives CanEqual:
+  case BooleanType, StringType, IntType, DoubleType, JsonType, EnumType
+
+  def name: String = this match
+    case BooleanType => "boolean"
+    case StringType  => "string"
+    case IntType     => "int"
+    case DoubleType  => "double"
+    case JsonType    => "json"
+    case EnumType    => "enum"
+
+  override def toString: String = name
+
 object VariationTypeName:
 
-  val BooleanType = "boolean"
-  val StringType = "string"
-  val IntType = "int"
-  val DoubleType = "double"
-  /** Any JSON value; its shape is checked by the SDK when it decodes the value. */
-  val JsonType = "json"
-  /** One of a fixed list of strings: the cases of a Scala enum (VariationDescription.values). */
-  val EnumType = "enum"
+  def parse(name: String): Either[String, VariationTypeName] =
+    values.find(_.name == name).toRight(s"Unknown variation type '$name': ${values.map(_.name).mkString(", ")}")
 
-  /** `values`: the values of an enum type. */
-  def fits(variationType: String, value: Json, values: List[String] = Nil): Either[String, Unit] =
+  given JsonCodec[VariationTypeName] = JsonCodec.string.transformOrFail(parse, _.name)
+
+  /** Whether a JSON value is one of the type; `values`: the values of an enum type. */
+  def fits(variationType: VariationTypeName, value: Json, values: List[String] = Nil): Either[String, Unit] =
     (variationType, value) match
       case (EnumType, Json.Str(s)) if values.contains(s)                       => Right(())
       case (EnumType, _)                                                       => Left(s"Expected one of ${values.mkString(", ")}")
@@ -37,24 +48,54 @@ object VariationTypeName:
       case (DoubleType, _: Json.Num)                                           => Right(())
       case (DoubleType, _)                                                     => Left("Expected Double")
       case (JsonType, _)                                                       => Right(())
-      case (other, _)                                                          => Left(s"Unknown variation type '$other'")
 
 /** A variation of a flag: its stable `key` (what everything else names it by), its `value` (of the feature's
   * variation type) and `color`, how the UI marks it (#rrggbb, or "" for one it picks): for people only, no
   * evaluation reads it. */
-final case class Variation(key: VariantKey, value: Json, color: String = "")
+final case class Variation(key: VariantKey, value: Json, color: String = "") derives CanEqual
 
 object Variation:
   given JsonCodec[Variation] = DeriveJsonCodec.gen
 
-/** What a rule or the fallthrough serves: exactly one of a fixed `variation` (its key) or a percentage `rollout`.
-  * In JSON: `{"variation": "a1b2c3d4"}` or `{"rollout": {...}}`. */
-final case class Serve(variation: Option[VariantKey] = None, rollout: Option[Rollout] = None)
+/** What a rule or the fallthrough serves: a fixed variation (its key), or a percentage rollout; never both, never
+  * neither. In JSON: `{"variation": "a1b2c3d4"}` or `{"rollout": {...}}`. */
+enum Serve derives CanEqual:
+  case Fixed(key: VariantKey)
+  case Percentage(of: Rollout)
+
+  /** The variation it serves, when fixed. */
+  def variation: Option[VariantKey] = this match
+    case Fixed(key)    => Some(key)
+    case Percentage(_) => None
+
+  /** Its rollout, when it is one. */
+  def rollout: Option[Rollout] = this match
+    case Fixed(_)      => None
+    case Percentage(r) => Some(r)
+
+  /** Its rollout changed by `f`; a fixed variation as it is. */
+  def mapRollout(f: Rollout => Rollout): Serve = this match
+    case Percentage(r) => Percentage(f(r))
+    case fixed         => fixed
 
 object Serve:
-  given JsonCodec[Serve] = DeriveJsonCodec.gen
-  def variation(key: VariantKey): Serve = Serve(variation = Some(key))
-  def rollout(rollout: Rollout): Serve = Serve(rollout = Some(rollout))
+  def variation(key: VariantKey): Serve = Fixed(key)
+  def rollout(rollout: Rollout): Serve = Percentage(rollout)
+
+  /** The JSON shape: both optional, exactly one given. Shared with FlagRule, which has them at its own level. */
+  private[rules] final case class Wire(variation: Option[VariantKey] = None, rollout: Option[Rollout] = None)
+  private[rules] object Wire:
+    given JsonCodec[Wire] = DeriveJsonCodec.gen
+
+  private[rules] def fromWire(w: Wire): Either[String, Serve] = w match
+    case Wire(Some(key), None)     => Right(Fixed(key))
+    case Wire(None, Some(rollout)) => Right(Percentage(rollout))
+    case Wire(Some(_), Some(_))    => Left("serves a variation or a rollout, not both")
+    case Wire(None, None)          => Left("serves nothing: give it a variation or a rollout")
+
+  private[rules] def toWire(serve: Serve): Wire = Wire(serve.variation, serve.rollout)
+
+  given JsonCodec[Serve] = summon[JsonCodec[Wire]].transformOrFail(fromWire, toWire)
 
 /** A percentage rollout, configured in the UI: every context lands in a stable bucket, a hash of the feature name
   * (or of `seed`, when set) and the value of the `bucketBy` field. Weights are in thousandths of a percent and sum to
@@ -75,7 +116,7 @@ final case class Rollout(
   experiment: Boolean = false,
   control: Option[VariantKey] = None,
   startedAt: Option[Long] = None
-):
+) derives CanEqual:
   /** Who gets which variation is the same in both: same weights, bucketing field and seed. */
   def assignsLike(other: Rollout): Boolean = weights == other.weights && bucketBy == other.bucketBy && seed == other.seed
 
@@ -84,9 +125,13 @@ final case class Rollout(
     control.orElse(weights.find(_.weight > 0).orElse(weights.headOption).map(_.variation))
 
 object Rollout:
-  given JsonCodec[Rollout] = DeriveJsonCodec.gen
+  // An experiment's start is only ever set on an experiment (FlagConfig.withExperimentStarts)
+  given JsonCodec[Rollout] = DeriveJsonCodec.gen[Rollout].transformOrFail(
+    r => Either.cond(r.experiment || r.startedAt.isEmpty, r, "a rollout that is not an experiment has no start (startedAt)"),
+    identity
+  )
 
-final case class WeightedVariation(variation: VariantKey, weight: Int)
+final case class WeightedVariation(variation: VariantKey, weight: Int) derives CanEqual
 
 object WeightedVariation:
   given JsonCodec[WeightedVariation] = DeriveJsonCodec.gen
@@ -98,23 +143,38 @@ object WeightedVariation:
   * `disabled`: turned off for now, kept: evaluation skips it (it matches nothing), and so do the rules below it. */
 final case class FlagRule(
   rule: String,
-  variation: Option[VariantKey] = None,
-  rollout: Option[Rollout] = None,
+  serve: Serve,
   id: Option[RuleId] = None,
   description: Option[String] = None,
   disabled: Boolean = false
-):
-  def serve: Serve = Serve(variation, rollout)
+) derives CanEqual:
+  def variation: Option[VariantKey] = serve.variation
+  def rollout: Option[Rollout] = serve.rollout
 
 object FlagRule:
-  given JsonCodec[FlagRule] = DeriveJsonCodec.gen
-  def apply(rule: String, variation: VariantKey): FlagRule = FlagRule(rule, Some(variation))
-  def apply(rule: String, rollout: Rollout): FlagRule = FlagRule(rule, rollout = Some(rollout))
+  def apply(rule: String, variation: VariantKey): FlagRule = FlagRule(rule, Serve.Fixed(variation))
+  def apply(rule: String, rollout: Rollout): FlagRule = FlagRule(rule, Serve.Percentage(rollout))
+
+  /** In JSON what it serves is at its own level: `{"rule": ..., "variation": ...}` or `{"rule": ..., "rollout": ...}`. */
+  private final case class Wire(
+    rule: String,
+    variation: Option[VariantKey] = None,
+    rollout: Option[Rollout] = None,
+    id: Option[RuleId] = None,
+    description: Option[String] = None,
+    disabled: Boolean = false
+  )
+  private given JsonCodec[Wire] = DeriveJsonCodec.gen
+  given JsonCodec[FlagRule] = summon[JsonCodec[Wire]].transformOrFail(
+    w => Serve.fromWire(Serve.Wire(w.variation, w.rollout)).left.map(e => s"Rule '${w.rule}' $e")
+      .map(serve => FlagRule(w.rule, serve, w.id, w.description, w.disabled)),
+    r => Wire(r.rule, r.variation, r.rollout, r.id, r.description, r.disabled)
+  )
 
 /** Individual targeting: contexts whose key attribute is one of `values` get `variation` ("anna and bob see grid").
   * `attribute` is the field (`kind.name`, or a bare name when unambiguous) whose values these are; by default the key
   * attribute of the feature, when it has exactly one. Int keys are written as strings ("42"). */
-final case class Target(variation: VariantKey, values: List[String], attribute: Option[String] = None)
+final case class Target(variation: VariantKey, values: List[String], attribute: Option[String] = None) derives CanEqual
 
 object Target:
   given JsonCodec[Target] = DeriveJsonCodec.gen
@@ -131,7 +191,7 @@ final case class FlagConfig(
   fallthrough: Serve,
   offVariation: VariantKey,
   targets: List[Target] = Nil
-):
+) derives CanEqual:
   /** The position of the variation of this key, if the flag has it. */
   def indexOf(key: VariantKey): Option[Int] = Some(variations.indexWhere(_.key == key)).filter(_ >= 0)
   def variation(key: VariantKey): Option[Variation] = variations.find(_.key == key)
@@ -166,21 +226,21 @@ object FlagConfig:
         }
         rollout.copy(startedAt = Some(kept.getOrElse(now)))
     config.copy(
-      rules = config.rules.map(r => r.copy(rollout = r.rollout.map(started(r.id.map(RuleRef.Rule(_)), Some(r.rule), _)))),
-      fallthrough = config.fallthrough.copy(rollout = config.fallthrough.rollout.map(started(Some(RuleRef.Fallthrough), None, _)))
+      rules = config.rules.map(r => r.copy(serve = r.serve.mapRollout(started(r.id.map(RuleRef.Rule(_)), Some(r.rule), _)))),
+      fallthrough = config.fallthrough.mapRollout(started(Some(RuleRef.Fallthrough), None, _))
     )
 
 /** A share of a checked rollout: the variation by its index in CheckedFlag.variations. */
-final case class CheckedWeight(variation: Int, weight: Int)
+final case class CheckedWeight(variation: VariationIndex, weight: Int) derives CanEqual
 
 /** A checked Serve: a variation (its index in CheckedFlag.variations), or a rollout whose field is resolved and whose
   * weights are valid. */
-enum CheckedServe:
-  case Fixed(variation: Int)
+enum CheckedServe derives CanEqual:
+  case Fixed(variation: VariationIndex)
   case Percentage(bucketBy: FieldDescriptor, weights: List[CheckedWeight], seed: Option[Long], experiment: Boolean)
 
 /** A target with its field resolved; its variation by index. */
-final case class CheckedTarget(variation: Int, field: FieldDescriptor, values: Set[String])
+final case class CheckedTarget(variation: VariationIndex, field: FieldDescriptor, values: Set[String]) derives CanEqual
 
 /** A FlagConfig whose targets and rules are type-checked, whose rollouts are valid and whose variations fit the
   * feature's variation type. Variations by index: `variations` (values) and `keys` are in the flag's order, and the
@@ -191,10 +251,10 @@ final case class CheckedFlag(
   keys: List[VariantKey],
   rules: List[(CheckedRule, CheckedServe)],
   fallthrough: CheckedServe,
-  offVariation: Int,
+  offVariation: VariationIndex,
   targets: List[CheckedTarget] = Nil,
   disabled: Set[Int] = Set.empty // the indexes of the rules turned off: still checked, never matching
-)
+) derives CanEqual
 
 /** Bucketing of percentage rollouts, shared by the SDK and anyone previewing a rollout (a server, a UI):
   * the same as LaunchDarkly's. The bucket of a value is the first 15 hex digits of SHA-1("prefix.value") over
@@ -232,22 +292,21 @@ object FlagChecker:
   def check(config: FlagConfig, feature: FeatureDescription, segments: List[Segment]): Either[List[String], CheckedFlag] =
     val variationType = feature.variation.`type`
 
-    val indexes = config.variations.map(_.key).zipWithIndex.toMap
+    val indexes = config.variations.map(_.key).zipWithIndex.map((key, i) => key -> VariationIndex(i)).toMap
 
-    def variation(key: VariantKey, what: String): Either[List[String], Int] =
+    def variation(key: VariantKey, what: String): Either[List[String], VariationIndex] =
       indexes.get(key).toRight(List(s"$what: no variation '${key.value}'"))
 
     def serve(value: Serve, what: String): Either[List[String], CheckedServe] =
       value match
-        case Serve(Some(key), None) => variation(key, what).map(CheckedServe.Fixed(_))
-        case Serve(None, Some(rollout)) => checkRollout(rollout, s"$what rollout")
-        case _                          => Left(List(s"$what: serves either a variation or a rollout"))
+        case Serve.Fixed(key)         => variation(key, what).map(CheckedServe.Fixed(_))
+        case Serve.Percentage(rollout) => checkRollout(rollout, s"$what rollout")
 
     /** A string or int field: given, or the feature's single key attribute. */
     def keyLike(named: Option[String], what: String, purpose: String): Either[String, FieldDescriptor] =
       val field = named match
         case Some(name) =>
-          FieldDescriptor.resolve(name, feature.fields)(_.kind, _.name).left.map(e => s"$what: $e")
+          FieldDescriptor.resolve(name, feature.fields)(_.kind.value, _.name).left.map(e => s"$what: $e")
         case None =>
           feature.fields.filter(_.key) match
             case List(key) => Right(key)
@@ -255,7 +314,7 @@ object FlagChecker:
             case keys =>
               Left(s"$what: no $purpose, and the feature has several key attributes: ${keys.map(_.qualifiedName).mkString(", ")}")
       field.flatMap { f =>
-        if f.`type` == FieldType.StringType || f.`type` == FieldType.IntType then Right(f)
+        if KindKey.Type.of(f.`type`).nonEmpty then Right(f)
         else Left(s"$what: ${f.qualifiedName} is ${f.`type`}, not string or int")
       }
 
@@ -278,7 +337,16 @@ object FlagChecker:
           List(s"$what: the control, variation '${c.value}', has no share of the rollout")
         else Nil
       }
-      val errors = fieldErrors ++ weightErrors ++ controlErrors
+      // Metric events identify a unit by the key of its kind: an experiment bucketing by another field would never join
+      val unitErrors = field.toOption.filter(f => rollout.experiment && !f.key).map { f =>
+        val key = feature.fields.find(k => k.kind == f.kind && k.key)
+        s"$what: an experiment splits units by the key of their kind (metrics identify units by it), not by ${f.qualifiedName}: " +
+          key.fold(s"${f.kind} has no key here")(k => s"bucket by ${k.qualifiedName}")
+      }.toList
+      val duplicateErrors = rollout.weights.groupBy(_.variation).collect {
+        case (v, ws) if ws.size > 1 => s"$what: variation '${v.value}' has several weights"
+      }.toList
+      val errors = fieldErrors ++ weightErrors ++ controlErrors ++ unitErrors ++ duplicateErrors
       if errors.nonEmpty then Left(errors)
       else
         val weights = rollout.weights.map(w => CheckedWeight(indexes(w.variation), w.weight))
@@ -302,15 +370,16 @@ object FlagChecker:
       val what = s"Target ${index + 1}"
       val field = keyLike(target.attribute, what, "attribute").left.map(List(_))
       val served = variation(target.variation, what)
+      val misfits = field.toOption.flatMap(f => KindKey.misfits(f.`type`, target.values.filter(_.trim.nonEmpty)).map(m => s"$what: $m, as ${f.qualifiedName}"))
       val errors = served.left.toOption.toList.flatten ++
-        Option.when(target.values.exists(_.trim.isEmpty))(s"$what: empty values").toList
+        Option.when(target.values.exists(_.trim.isEmpty))(s"$what: empty values").toList ++ misfits.toList
       field.flatMap(f => if errors.isEmpty then Right(CheckedTarget(served.toOption.get, f, target.values.toSet)) else Left(errors))
     }
     val checkedTargets = targets.collect { case Right(t) => t }
     val targetConflicts = checkedTargets.groupBy(_.field).toList.flatMap { (field, sameField) =>
       sameField.flatMap(t => t.values.map(_ -> t.variation)).groupMap(_._1)(_._2).collect {
         case (value, variations) if variations.distinct.size > 1 =>
-          s"Targets: ${field.qualifiedName} '$value' is in the targets of variations ${variations.distinct.sorted.map(i => s"'${config.variations(i).key.value}'").mkString(" and ")}"
+          s"Targets: ${field.qualifiedName} '$value' is in the targets of variations ${variations.distinct.sorted.map(i => s"'${config.variations(i.value).key.value}'").mkString(" and ")}"
       }
     }
 

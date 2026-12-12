@@ -134,9 +134,27 @@ by publishing it). Each kind has a **key scope**, fixed once it is created:
 - **per project**: each project has its own ids for it (a customer of one product); its keys join only within a project;
 - **global ids**: the same ids in every project (a user signed in everywhere); its keys can join across projects.
 
+A kind also declares its **key attribute**: its name and type (`string` or `int`), the same in every feature, as
+`"id" -> Key(_.id)` in `ContextKind`. The server checks everything that lists keys against it:
+
+- publishing features: a field marked as the key of a kind must be that attribute (name and type), the attribute of
+  that name must be marked as the key, and a kind that declares no key cannot have one;
+- segments: only of kinds that declare a key, with values of its type (`int`: whole numbers);
+- individual targets: values of the type of their attribute;
+- changing a kind's key: refused while its segments hold values of another type, and removing it while it has segments.
+
+The Contexts page shows the keys published features mark, and flags any that differ from the declared one.
+
 SDKs send unit keys hashed from the kind and the key only (`sha256(kind|key)`, not the project), so the server never
 sees raw ids; a hash, not anonymity (predictable keys can be guessed). The key scope is applied by the server, when
-it computes the results of an experiment (see Metrics below).
+it computes the results of an experiment (see Metrics below). Whether keys are hashed is one setting of the
+organization (**Hashed unit keys**, Organization → Global metrics, on by default): every batch of events says how its
+keys are (`hashedKeys`, from `hashUnitKeys` of the SDK's AnalyticsConfig), and a batch sent the other way is refused
+with 400, as hashed and raw keys never join.
+
+A metric is measured on a kind that declares a key (metrics identify units by it), and an experiment's rollout buckets
+by the key of a kind (Bucket by another attribute, such as `customer.email`, is refused for an experiment: its
+exposures would carry emails, its metric events ids, and nothing would join).
 
 ### Metrics
 
@@ -147,7 +165,8 @@ A metric is **local** (a project's own) or **global** (the organization's):
 - A **global** metric is shared: an experiment of any project can use it, and counts the events of its **sources**,
   an explicit list of projects kept in **Organization → Global metrics**. A project not listed may not publish it,
   so a new service never changes running experiments by itself (adding a source changes the results of the
-  experiments using the metric, for every iteration: the UI warns). It is measured on a kind with global ids
+  experiments using the metric from then on; the server keeps when each project was a source, so the events of a
+  project count only while it was one, and past results never change). It is measured on a kind with global ids
   (Contexts). A global name is the organization's: no project may have a local metric of that name. Projects' Metrics
   pages list the global metrics too, marked, read-only.
 - SDKs publish the metrics of the code when they start (`POST …/metrics` of their project and environment). A global
@@ -159,8 +178,12 @@ A metric is **local** (a project's own) or **global** (the organization's):
   metric, their projects its sources. They must be defined alike, on a kind with global ids.
 - A metric's unit kind and value type are fixed once defined; which way it improves can change.
 - The pickers of an experiment's metrics, and every results table, say what counts ("Local to shop: counted from
-  shop's events only", "Global metric: counted from the events its sources send: billing + shop"), and warn when
-  none of those projects publishes the metric.
+  shop's events only", "Global metric: counted from the events of its source projects", which a click lists), and
+  warn when none of those projects publishes the metric.
+- **Refused events.** Events that could never count are dropped and counted by service and reason, shown on the
+  project's Metrics page (*Clear* once the service is fixed): an exposure to a feature the project does not have, or
+  on a kind not defined or without a key; a metric event of a metric not defined for the project (neither local, nor
+  global with the project as a source), on another kind than the metric's, or with a value its type does not have.
 
 ## Experiments
 
@@ -235,6 +258,12 @@ and its project gets the sbt tasks with `.settings(featureTasks("org.bvakulenko.
 
 A feature the server has with the same description is left as it is, so publishing again is harmless. The tasks
 warn when the files differ from the code.
+
+A publication is checked whole before anything is written (descriptions from other clients than the Scala SDK may be
+wrong): types are known ones (a field `int`, `double`, `string`, `date` or `list[...]`; variations `boolean`,
+`string`, `int`, `double`, `json`, `enum`), the fallback is a value of the variation type, an enum has distinct
+values (and only an enum has values), a field is described once, a key is string or int and is the key its kind
+declares, and every kind is defined.
 
 From code, the same with `FeatureManifest` (`of`, `select`, `write`, `read`) and `MetadataClient` (`fetch`,
 `publish`, `check`).
@@ -348,11 +377,12 @@ Features, flags, segments and metadata belong to a project in an environment, un
 |---|---|
 | `GET /api/projects`, `POST /api/projects` | Lists the projects, or creates one from `{name}` |
 | `GET /api/environments`, `POST /api/environments` | Lists the environments, or creates one from `{name}` |
-| `GET /api/kinds`, `PUT /api/kinds/{name}`, `DELETE /api/kinds/{name}` | The kinds of context, with where they are used; creates one or edits its description from `{keyScope, description}` (`keyScope`: `project` or `global`, fixed once created); deletes one nothing uses |
+| `GET /api/kinds`, `PUT /api/kinds/{name}`, `DELETE /api/kinds/{name}` | The kinds of context, with where they are used; creates one or edits it from `{keyScope, description, key: {name, type}}` (`keyScope`: `project` or `global`, fixed once created; `key` optional, `type` `string` or `int`); deletes one nothing uses |
 | `GET /api/metrics`, `PUT /api/metrics/{name}`, `PUT /api/metrics/{name}/better`, `DELETE /api/metrics/{name}` | The global metrics; defines or edits one from `{unitKind, value, better, sources}` (unit kind and value type fixed once defined); sets which way it improves; deletes one no experiment uses |
 | `POST /api/metrics/{name}/promote` | Makes the local metrics of that name one global metric, their projects its sources |
 | `GET …/metrics`, `PUT …/metrics/{name}`, `PUT …/metrics/{name}/better`, `DELETE …/metrics/{name}` | The metrics of a project (its local ones, then the global ones, with `scope` and `sources`); defines a local one from `{unitKind, value, better}`; sets which way it improves; deletes one no experiment of the project uses |
-| `GET /api/organization/settings`, `PUT /api/organization/settings` | `{strictMetrics}`: publications may only name defined metrics |
+| `GET /api/organization/settings`, `PUT /api/organization/settings` | `{strictMetrics, hashUnitKeys}`: publications may only name defined metrics; SDKs send hashed unit keys |
+| `GET …/events/rejections`, `DELETE …/events/rejections` | The events of a project and environment the server refused, by service and reason (`{service, reason, events, firstAt, lastAt}`); cleared |
 | `GET …/metadata` | The project's feature descriptions in the environment (those still in the code) |
 | `POST …/metadata` | Publishes `{features, mode: "fail" \| "override", prune}` → `{created, updated, unchanged, removed, problems}`. 409 in fail mode for a feature described otherwise |
 | `GET /api/sdk/flags?project=...&environment=...` | Server-Sent Events. An `event: flags` with `{flags, segments}` of the project in the environment, sent on connect and after every change. A heartbeat comment every 15 s |

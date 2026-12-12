@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{EnvironmentName, FeatureName, ProjectName, RuleId, RuleRef, Serve, Evaluation, ExpressionParser, FeatureDescription, FlagChecker, FlagConfig, FlagEvaluator, FlagSnapshot, Publication, PublishMode, PublishResult, RawExpr, Reach, Segment, TypeChecker}
+import org.bvakulenko.abff.rules.{EnvironmentName, Evaluation, ExpressionParser, FeatureDescription, FeatureName, FlagChecker, FlagConfig, FlagEvaluator, FlagSnapshot, KindKey, KindName, MetricName, ProjectName, Publication, PublishMode, PublishResult, RawExpr, Reach, RuleId, RuleRef, Segment, Serve, TypeChecker}
 import zio.json.ast.Json
 import zio.json.{DeriveJsonCodec, JsonCodec}
 import zio.stream.ZStream
@@ -18,12 +18,12 @@ final case class FeatureView(
   flag: Option[FlagView],
   problems: List[String],
   settings: FeatureSettings = FeatureSettings()
-)
+) derives CanEqual
 
 /** What people say of a feature, for all its environments (the code says the rest): what it is for, tags to find it
   * by, links (its ticket, design, docs). */
-final case class FeatureSettings(description: String = "", tags: List[String] = Nil, links: List[FeatureLink] = Nil)
-final case class FeatureLink(title: String, url: String)
+final case class FeatureSettings(description: String = "", tags: List[String] = Nil, links: List[FeatureLink] = Nil) derives CanEqual
+final case class FeatureLink(title: String, url: String) derives CanEqual
 
 object FeatureLink:
   given JsonCodec[FeatureLink] = DeriveJsonCodec.gen
@@ -43,7 +43,7 @@ object FeatureSettings:
     s.links.filterNot(l => l.url.startsWith("http://") || l.url.startsWith("https://")).map(l => s"Link '${l.url}' is not an http(s) URL") ++
       s.tags.filterNot(_.matches("[a-z0-9][a-z0-9._-]*")).map(t => s"Tag '$t': letters, digits, '.', '_' and '-' only")
 
-final case class FlagView(config: FlagConfig, version: Long, updatedAt: String)
+final case class FlagView(config: FlagConfig, version: Long, updatedAt: String) derives CanEqual
 
 object FlagView:
   given JsonCodec[FlagView] = DeriveJsonCodec.gen
@@ -52,7 +52,7 @@ object FeatureView:
   given JsonCodec[FeatureView] = DeriveJsonCodec.gen
 
 /** What changed, for the streams of the UI and the SDKs. */
-enum Change:
+enum Change derives CanEqual:
   case Environments
   case Projects
   case Metadata(project: ProjectName, environment: EnvironmentName)
@@ -64,13 +64,13 @@ enum Change:
 
 /** A rule evaluation never gets to (`index`, from 0): `never` (it matches nothing) or `shadowed` (the rules `by`
   * above take every context it matches). */
-final case class RuleReach(index: Int, reach: String, by: List[Int])
+final case class RuleReach(index: Int, reach: String, by: List[Int]) derives CanEqual
 
 object RuleReach:
   given JsonCodec[RuleReach] = DeriveJsonCodec.gen
 
 /** A running experiment whose audience an edit changes: `takers`, the rules above it (indexes) that take others. */
-final case class AudienceShift(experiment: String, name: String, rule: String, takers: List[Int], reasons: List[String])
+final case class AudienceShift(experiment: String, name: String, rule: String, takers: List[Int], reasons: List[String]) derives CanEqual
 
 object AudienceShift:
   given JsonCodec[AudienceShift] = DeriveJsonCodec.gen
@@ -87,12 +87,12 @@ private final case class Saving(
   stop: Option[(String, ExperimentStop)],
   restarts: Map[RuleRef, String],
   now: Long
-)
+) derives CanEqual
 
 /** A save that would restart or stop a running experiment, refused. */
 final case class Locked(errors: List[String]) extends RuntimeException(errors.mkString("; "))
 
-enum ApiError:
+enum ApiError derives CanEqual:
   case NotFound(message: String)
   case Invalid(errors: List[String])
   /** The request conflicts with what the server has (a publication in fail mode of features it has otherwise). */
@@ -129,33 +129,50 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     for
       defined <- repository.kinds
       uses <- repository.kindUses
+      keys <- repository.kindKeysInUse
     yield
       val known = defined.map(_.name).toSet
-      defined.map(k => KindView(k.name, defined = true, Some(k.keyScope), k.description, uses.getOrElse(k.name, Nil))) ++
-        uses.keys.toList.filterNot(known).sorted.map(name => KindView(name, defined = false, None, "", uses(name)))
+      defined.map(k => KindView(k.name, defined = true, Some(k.keyScope), k.description, uses.getOrElse(k.name, Nil), k.key, keys.getOrElse(k.name, Nil))) ++
+        uses.keys.toList.filterNot(known).sorted.map(name => KindView(name, defined = false, None, "", uses(name), None, keys.getOrElse(name, Nil)))
+
+  /** The key each defined kind declares (none: it has none yet). */
+  def kindKeys: Task[Map[KindName, Option[KindKey]]] = repository.kinds.map(_.map(k => k.name -> k.key).toMap)
 
   /** The names of the kinds defined. */
-  def kindNames: Task[Set[String]] = repository.kinds.map(_.map(_.name).toSet)
+  def kindNames: Task[Set[KindName]] = repository.kinds.map(_.map(_.name).toSet)
 
-  private val KindName = "[A-Za-z_][A-Za-z0-9_]*".r
-
-  /** Creates a kind, or edits its description: its key scope cannot change once created (what its keys join with
-    * depends on it). */
-  def saveKind(name: String, edit: KindEdit): IO[ApiError | Throwable, List[KindView]] =
+  /** Creates a kind, or edits its description and key: its key scope cannot change once created (what its keys join
+    * with depends on it). A key whose type the values of the kind's segments do not fit is refused (they would
+    * never match): those segments are listed. Features marking another key are refused at their next publication. */
+  def saveKind(name: KindName, edit: KindEdit): IO[ApiError | Throwable, List[KindView]] =
     for
-      _ <- ZIO.unless(KindName.matches(name))(ZIO.fail(ApiError.Invalid(List(s"'$name' is not a valid kind: a name as ContextKind has it (letters, digits, '_')"))))
-      _ <- ZIO.unless(KeyScope.all.contains(edit.keyScope))(ZIO.fail(ApiError.Invalid(List(s"The key scope is global or project, not '${edit.keyScope}'"))))
       existing <- repository.kinds.map(_.find(_.name == name))
       _ <- ZIO.foreachDiscard(existing.filter(_.keyScope != edit.keyScope))(k =>
-             ZIO.fail(ApiError.Invalid(List(s"The key scope of '$name' is ${k.keyScope}: it is fixed once the kind is created")))
+             ZIO.fail(ApiError.Invalid(List(s"The key scope of '$name' is ${k.keyScope.name}: it is fixed once the kind is created")))
            )
-      _ <- repository.saveKind(ContextKindEntry(name, edit.keyScope, edit.description.trim))
+      keyErrors = edit.key.toList.flatMap(KindKey.check)
+      _ <- ZIO.when(keyErrors.nonEmpty)(ZIO.fail(ApiError.Invalid(keyErrors)))
+      segments <- edit.key.fold(ZIO.succeed(Nil))(k => repository.segmentsOfKind(name).map(_.flatMap((p, e, s) =>
+                    KindKey.misfits(k.`type`.field, s.values).map(m => s"Segment ${s.name} ($p, $e): $m")
+                  )))
+      _ <- ZIO.when(segments.nonEmpty)(ZIO.fail(ApiError.Invalid(segments.map(_ + s": a key of type ${edit.key.get.`type`} would never match them, fix them first"))))
+      _ <- ZIO.when(edit.key.isEmpty && existing.flatMap(_.key).nonEmpty)(
+             repository.metricsOfKind(name).flatMap(ms => ZIO.when(ms.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
+               s"Metrics are measured on $name (${ms.mkString(", ")}): they identify units by its key, so it cannot be removed"
+             )))))
+           )
+      _ <- ZIO.when(edit.key.isEmpty && existing.flatMap(_.key).nonEmpty)(
+             repository.segmentsOfKind(name).flatMap(ss => ZIO.when(ss.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
+               s"$name has segments (${ss.map((p, e, s) => s"${s.name} in $p, $e").mkString("; ")}): they list keys, so its key cannot be removed"
+             )))))
+           )
+      _ <- repository.saveKind(ContextKindEntry(name, edit.keyScope, edit.description.trim, edit.key.map(k => k.copy(name = k.name.trim))))
       _ <- ZIO.logInfo(s"Context kind $name ${if existing.isEmpty then "created" else "edited"}")
       all <- kinds
     yield all
 
   /** Deletes a kind nothing uses. */
-  def deleteKind(name: String): IO[ApiError | Throwable, List[KindView]] =
+  def deleteKind(name: KindName): IO[ApiError | Throwable, List[KindView]] =
     for
       uses <- repository.kindUses.map(_.getOrElse(name, Nil))
       _ <- ZIO.when(uses.nonEmpty)(ZIO.fail(ApiError.Invalid(List(
@@ -167,10 +184,18 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     yield all
 
   /** Errors for the kinds `used` (by what) that are not defined. */
-  def undefinedKinds(used: List[(String, String)]): Task[List[String]] =
+  def undefinedKinds(used: List[(KindName, String)]): Task[List[String]] =
     kindNames.map { known =>
       used.filterNot((kind, _) => known(kind)).groupMap(_._1)(_._2).toList.sortBy(_._1).map { (kind, by) =>
         s"Kind '$kind' (${by.distinct.mkString(", ")}) is not a context kind of the organization: define it in Organization → Contexts first"
+      }
+    }
+
+  /** Errors for the kinds `used` (by what) that are defined but declare no key: metrics identify units by it. */
+  def unkeyedKinds(used: List[(KindName, String)]): Task[List[String]] =
+    kindKeys.map { keys =>
+      used.filter((kind, _) => keys.get(kind).exists(_.isEmpty)).groupMap(_._1)(_._2).toList.sortBy(_._1).map { (kind, by) =>
+        s"Kind '$kind' (${by.distinct.mkString(", ")}) declares no key: a metric identifies its units by it, declare it in Organization → Contexts"
       }
     }
 
@@ -187,8 +212,12 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     for
       _ <- existing(project, environment)
       _ <- ZIO.when(duplicates.nonEmpty)(ZIO.fail(ApiError.Invalid(List(s"Several features named ${duplicates.mkString(", ")}"))))
+      described = features.flatMap(FeatureDescription.check)
+      _ <- ZIO.when(described.nonEmpty)(ZIO.fail(ApiError.Invalid(described)))
       unknown <- undefinedKinds(features.flatMap(f => f.fields.map(_.kind -> f.feature.value)))
       _ <- ZIO.when(unknown.nonEmpty)(ZIO.fail(ApiError.Invalid(unknown)))
+      keyErrors <- kindKeys.map(KindKey.checkFeatures(features, _))
+      _ <- ZIO.when(keyErrors.nonEmpty)(ZIO.fail(ApiError.Invalid(keyErrors)))
       stored <- repository.features(project, environment).map(_.map(f => f.description.feature -> f).toMap)
       (unchanged, toWrite) = features.partition(f => stored.get(f.feature).exists(s => s.description == f && s.removedAt.isEmpty))
       (updated, created) = toWrite.partition(f => stored.contains(f.feature))
@@ -308,10 +337,11 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     for
       _ <- existing(project, environment)
       _ <- ZIO.when(cleaned.name != name)(ZIO.fail(ApiError.Invalid(List(s"The segment is '${cleaned.name}', not '$name'"))))
-      errors = Segment.check(cleaned)
-      _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
       unknown <- undefinedKinds(List(cleaned.kind -> s"segment ${cleaned.name}"))
       _ <- ZIO.when(unknown.nonEmpty)(ZIO.fail(ApiError.Invalid(unknown)))
+      key <- kindKeys.map(_.get(cleaned.kind).flatten)
+      errors = Segment.check(cleaned, key)
+      _ <- ZIO.when(errors.nonEmpty)(ZIO.fail(ApiError.Invalid(errors)))
       before <- repository.segments(project, environment)
       after = before.filterNot(_.name == name) :+ cleaned
       flags <- repository.flags(project, environment)
@@ -431,6 +461,9 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
     val all = Experiments.changes(s.feature, s.previous, s.config, experiments, s.starts, s.stop, s.now, () => RuleId.random().value, s.restarts)
     val locked = Experiments.locked(all, experiments, s.stop.map(_._1), experiments.filter(e => e.running && s.restarts.contains(e.rule)).map(_.id).toSet)
     if locked.nonEmpty then throw Locked(locked)
+    // A bug if it breaks: the save is rolled back rather than leaving the flag and its experiments apart
+    val broken = Experiments.inconsistencies(s.config, experiments, all)
+    if broken.nonEmpty then throw IllegalStateException(s"${s.project}/${s.environment}/${s.name}: ${broken.mkString("; ")}")
     experimentStore.write(c, s.project, s.environment, all)
     all
 
@@ -460,7 +493,7 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
                )
       next = start.rule match
                case RuleRef.Fallthrough => config.copy(fallthrough = Serve.rollout(marked))
-               case RuleRef.Rule(id)    => config.copy(rules = config.rules.map(r => if r.id.contains(id) then r.copy(rollout = Some(marked)) else r))
+               case RuleRef.Rule(id)    => config.copy(rules = config.rules.map(r => if r.id.contains(id) then r.copy(serve = Serve.rollout(marked)) else r))
       _ <- save(project, environment, name, next, starts = Map(start.rule -> start))
       all <- experimentStore.list(project, environment, Some(name))
       started <- ZIO.fromOption(all.find(e => e.running && e.rule == start.rule)).orElseFail(RuntimeException("The experiment did not start"))
@@ -480,7 +513,7 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
                  case None    => Serve.rollout(rollout.copy(experiment = false))
       next = e.rule match
                case RuleRef.Fallthrough => config.copy(fallthrough = served)
-               case RuleRef.Rule(rid)   => config.copy(rules = config.rules.map(r => if r.id.contains(rid) then r.copy(variation = served.variation, rollout = served.rollout) else r))
+               case RuleRef.Rule(rid)   => config.copy(rules = config.rules.map(r => if r.id.contains(rid) then r.copy(serve = served) else r))
       _ <- save(project, environment, e.feature, next, stop = Some(id -> stop))
       stopped <- experiment(project, environment, id)
     yield stopped
@@ -497,7 +530,7 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
                next = Serve.rollout(rollout.copy(control = Some(control)))
                edited = e.rule match
                           case RuleRef.Fallthrough => config.copy(fallthrough = next)
-                          case RuleRef.Rule(rid)   => config.copy(rules = config.rules.map(r => if r.id.contains(rid) then r.copy(rollout = next.rollout) else r))
+                          case RuleRef.Rule(rid)   => config.copy(rules = config.rules.map(r => if r.id.contains(rid) then r.copy(serve = next) else r))
                _ <- save(project, environment, e.feature, edited)
              yield ()
            }

@@ -20,10 +20,10 @@
     try {
       const [all, features, defined] = await Promise.all([api.segments(project, env), api.features(project, env), api.kinds()])
       segments = all
-      // A segment lists keys: kinds with a key attribute in the features here are what rules can use it on
+      // A segment lists keys of the key its kind declares; rules can use it in features that have that key
       const keyed = new Set(features.flatMap((f) => f.description.fields.filter((x) => x.key).map((x) => x.kind)))
-      kinds = defined.filter((k) => k.defined).map((k) => ({ name: k.name, keyed: keyed.has(k.name) }))
-        .sort((a, b) => Number(b.keyed) - Number(a.keyed) || a.name.localeCompare(b.name))
+      kinds = defined.filter((k) => k.defined).map((k) => ({ name: k.name, key: k.key, used: keyed.has(k.name) }))
+        .sort((a, b) => Number(!!b.key) - Number(!!a.key) || Number(b.used) - Number(a.used) || a.name.localeCompare(b.name))
       error = null
     } catch (e) {
       error = e.message
@@ -35,11 +35,15 @@
   function edit(segment) {
     editing = segment
       ? { ...segment, text: segment.values.join('\n'), isNew: false, errors: [] }
-      : { name: '', kind: kinds[0]?.name ?? '', description: '', text: '', isNew: true, errors: [] }
+      : { name: '', kind: kinds.find((k) => k.key)?.name ?? '', description: '', text: '', isNew: true, errors: [] }
     dialog.showModal()
   }
 
   const close = () => dialog.close() // its close event clears `editing`
+
+  const kindOf = (name) => kinds.find((k) => k.name === name)
+  /** Values that are no keys of the kind's declared type (an int key: whole numbers only). */
+  const misfits = (kind, text) => kind?.key?.type === 'int' ? values(text).filter((v) => !/^-?[0-9]{1,19}$/.test(v)) : []
 
   async function save() {
     busy = true
@@ -104,14 +108,24 @@
         Kind
         <select bind:value={editing.kind}>
           {#if !kinds.some((k) => k.name === editing.kind)}<option value={editing.kind}>{editing.kind || '— choose a kind —'}</option>{/if}
-          {#each kinds as kind}<option value={kind.name}>{kind.name}{kind.keyed ? '' : ' (no key attribute here)'}</option>{/each}
+          {#each kinds as kind}
+            <option value={kind.name} disabled={!kind.key}>{kind.name}{kind.key ? ` · ${kind.key.name} (${kind.key.type})` : ' · declares no key'}</option>
+          {/each}
         </select>
+        {#if kindOf(editing.kind)?.key && !kindOf(editing.kind).used}
+          <span class="small warn-text">No feature of {project} in {env} has {editing.kind}.{kindOf(editing.kind).key.name} yet: rules cannot use it until one does</span>
+        {/if}
+        {#if kinds.some((k) => !k.key)}<span class="small muted">A kind without a key has no segments: <a href={organizationHash(project, env)}>declare its key in Organization → Contexts</a></span>{/if}
         {#if kinds.length === 0}<span class="small">No kinds defined yet: <a href={organizationHash(project, env)}>define them in Organization → Contexts</a></span>{/if}
       </label>
       <label class="wide">Description <input bind:value={editing.description} placeholder="what this group is" /></label>
       <label class="wide">
-        Keys ({values(editing.text).length})
-        <textarea class="mono" rows="8" bind:value={editing.text} placeholder="one per line, or separated by commas"></textarea>
+        Keys{kindOf(editing.kind)?.key ? ` · ${editing.kind}.${kindOf(editing.kind).key.name}, ${kindOf(editing.kind).key.type}` : ''} ({values(editing.text).length})
+        <textarea class="mono" class:invalid={misfits(kindOf(editing.kind), editing.text).length} rows="8" bind:value={editing.text}
+          placeholder="one per line, or separated by commas"></textarea>
+        {#if misfits(kindOf(editing.kind), editing.text).length}
+          <span class="field-error flush">Not int: {misfits(kindOf(editing.kind), editing.text).slice(0, 5).join(', ')}{misfits(kindOf(editing.kind), editing.text).length > 5 ? '…' : ''}</span>
+        {/if}
       </label>
     </div>
     <div class="modal-actions">

@@ -27,7 +27,7 @@ final class MetricsLive[M[U, V] <: Metric[U, V]](analytics: Analytics) extends M
     send(metric, unit, metric.valueType.toNumber(value))
 
   private def send[U, V](metric: M[U, V], unit: U, value: Option[Double]): UIO[Unit] =
-    ZIO.suspendSucceed(analytics.metric(metric.name, metric.unitKind.kind, metric.keyOf(unit), value))
+    ZIO.suspendSucceed(analytics.metric(MetricName(metric.name), KindName(metric.unitKind.kind), metric.keyOf(unit), value))
       .catchAllDefect(e => ZIO.logWarning(s"Metric ${metric.name} not sent: ${e.getMessage}"))
 
 object Metrics:

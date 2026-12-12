@@ -48,4 +48,4 @@ case class ContextField(
   def qualifiedName: String = FieldDescriptor.qualified(kind, name)
 
   def descriptor: FieldDescriptor =
-    FieldDescriptor(kind, name, attributeType.name, key)
+    FieldDescriptor(KindName(kind), name, attributeType.name, key)

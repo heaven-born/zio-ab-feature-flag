@@ -106,24 +106,24 @@ final class FeatureSchemas[F[_, _], C] @publicInBinary private[abff] (family: Fe
       checked.keys.toVector,
       rules.toVector,
       serve(index, checked.fallthrough),
-      checked.offVariation,
+      checked.offVariation.value,
       checked.targets.groupBy(_.field).toVector.map { (field, targets) =>
-        CompiledTargets(schema(index).field(field.qualifiedName).index, targets.flatMap(t => t.values.map(_ -> t.variation)).toMap)
+        CompiledTargets(schema(index).field(field.qualifiedName).index, targets.flatMap(t => t.values.map(_ -> t.variation.value)).toMap)
       },
       config.rules.map(_.id).toVector
     )
 
   private def serve(index: Int, checked: CheckedServe): CompiledServe =
     checked match
-      case CheckedServe.Fixed(variation) => CompiledServe.Fixed(variation)
+      case CheckedServe.Fixed(variation) => CompiledServe.Fixed(variation.value)
       case CheckedServe.Percentage(bucketBy, weights, seed, experiment) =>
         CompiledServe.Rollout(
           fieldIndex = schema(index).field(bucketBy.qualifiedName).index,
           prefix = Bucketing.prefix(features(index)._1, seed),
-          variations = weights.map(_.variation).toArray,
+          variations = weights.map(_.variation.value).toArray,
           cumulativeWeights = weights.map(_.weight).scanLeft(0)(_ + _).tail.toArray,
           experiment = experiment,
-          unitKind = bucketBy.kind
+          unitKind = Some(bucketBy.kind)
         )
 
   private def collect[A](results: List[Either[String, A]]): Either[List[String], List[A]] =

@@ -69,7 +69,7 @@ object ContextPart:
         (user, parts) <- uses
         part          <- parts
         (name, tpe)   <- part.fields
-      yield (FieldDescriptor.qualified(part.kind, name), tpe.name, user)
+      yield (FieldDescriptor.qualified(part.kind, name), tpe.name.name, user)
 
     val conflicts =
       attributes
