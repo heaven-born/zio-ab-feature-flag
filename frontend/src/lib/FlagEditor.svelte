@@ -1,7 +1,7 @@
 <script>
   import { setContext, untrack } from 'svelte'
   import { api, listHash } from './api.js'
-  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel } from './flag.js'
+  import { ago, clone, formatValue, newFlag, stripEmpty, variationLabel, variationColor, variationColors } from './flag.js'
   import TargetsEditor from './TargetsEditor.svelte'
   import PreviewPanel from './PreviewPanel.svelte'
   import ExperimentControls from './ExperimentControls.svelte'
@@ -26,6 +26,12 @@
   // The experiments of the flag, for the rules (ExperimentControls): starting or stopping one needs the flag saved
   const experiments = $state({ project, env, feature: name, list: [], metrics: [], fields: [], saved: null, above: {}, blocked: null, reload: () => load() })
   setContext('experiments', experiments)
+  // The color of each variation of the draft (picked in Variations, else the palette's), for every part below
+  const colors = $derived(draft ? variationColors(draft) : [])
+  setContext('colors', { of: (i) => colors[i] ?? variationColor(i) })
+  // The fallback in the code (served when the flag cannot be evaluated), and the variation with its value
+  const fallback = $derived(view?.description.variation.fallback ?? null)
+  const fallbackAt = $derived(draft ? draft.variations.findIndex((v) => JSON.stringify(v) === JSON.stringify(fallback)) : -1)
   // For each rule of the draft above a running experiment, the experiments it takes users from: saving starts
   // their next iteration (the server proves when an edit leaves their audience as it is)
   let audienceTimer
@@ -287,12 +293,19 @@
   {#key generation}
     <section class="card">
       <h2>Variations</h2>
+      {#snippet fallbackText()}
+        {#if fallback != null}, the fallback is
+          <!-- A boolean or an enum by its value; other types by the variation's index (their values may be long) -->
+          <span class="variation-name" title="The fallback in the code: served when the flag cannot be evaluated">{#if fallbackAt < 0}<code
+            >{formatValue(fallback)}</code> (no variation has it){:else}<span class="swatch" style="background: {colors[fallbackAt]}"></span>{#if
+            type === 'boolean' || type === 'enum'}{formatValue(fallback)}{:else}#{fallbackAt}{/if}{/if}</span>{/if}.
+      {/snippet}
       {#if view.description.variation.type === 'boolean'}
-        <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>.</p>
+        <p class="muted">A boolean flag: it serves <code>false</code> or <code>true</code>{@render fallbackText()}</p>
       {:else if view.description.variation.type === 'enum'}
-        <p class="muted">An enum: it serves one of the values the code has, the fallback outlined.</p>
+        <p class="muted">An enum: it serves one of the values the code has{@render fallbackText()}</p>
       {:else}
-        <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>.</p>
+        <p class="muted">The values this flag can serve, of type <code>{view.description.variation.type}</code>{@render fallbackText()}</p>
       {/if}
       <VariationsEditor bind:config={draft} type={view.description.variation.type}
         values={view.description.variation.values} fallback={view.description.variation.fallback} />

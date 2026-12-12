@@ -2,9 +2,13 @@
   import { getContext, untrack } from 'svelte'
   import { api, experimentHash } from './api.js'
   import { OPERATOR_LABELS, SEGMENT, operatorsOf, parseConditions, rulesText, usable, valueType } from './rules.js'
-  import { TOTAL_WEIGHT, fieldRef, resolveField, variationLabel } from './flag.js'
+  import { TOTAL_WEIGHT, fieldRef, resolveField, variationColor, variationLabel } from './flag.js'
   import ServeEditor from './ServeEditor.svelte'
   import ExperimentControls from './ExperimentControls.svelte'
+
+  // The variations' colors, as the flag editor resolves them (picked, else the palette's)
+  const colorContext = getContext('colors')
+  const colorOf = (i) => colorContext?.of(i) ?? variationColor(i)
 
   let {
     rule = $bindable(), index = 0, count = 1, project, env, feature, fields, variations, type, segments, onmove, onremove,
@@ -26,6 +30,7 @@
 
   // Folded: only the condition and what the rule serves (the editors stay, hidden, with their state)
   let collapsed = $state(untrack(() => folding?.collapsed ?? false))
+  let naming = $state(false) // the name being typed (an edit button opens the field)
   $effect(() => {
     if (folding?.n) collapsed = folding.collapsed
   })
@@ -41,11 +46,12 @@
       setTimeout(() => (lit = false), 1800)
     })
   })
+  // What it serves: each variation (with its color) and, in a rollout, its share
   const serves = $derived(
     rule.rollout
       ? rule.rollout.weights.filter((w) => w.weight > 0)
-          .map((w) => `${variationLabel(variations, w.variation, type)} ${+(w.weight * 100 / TOTAL_WEIGHT).toFixed(2)}%`).join(' / ')
-      : variationLabel(variations, rule.variation ?? 0, type)
+          .map((w) => ({ i: w.variation, label: variationLabel(variations, w.variation, type), share: `${+(w.weight * 100 / TOTAL_WEIGHT).toFixed(2)}%` }))
+      : [{ i: rule.variation ?? 0, label: variationLabel(variations, rule.variation ?? 0, type), share: '' }]
   )
 
   function blank() {
@@ -132,7 +138,8 @@
           <div><b>Rule {index + 1}</b>{#if rule.description?.trim()} {rule.description.trim()}{/if}</div>
           <code class="small rule-summary">{rule.rule || '—'}</code>
           <div>
-            <span class="muted small">→ {serves}</span>
+            <span class="muted small">→ {#each serves as x, k}{k > 0 ? ' / ' : ''}<span class="variation-name"><span class="swatch"
+              style="background: {colorOf(x.i)}"></span>{x.label}{x.share ? ` ${x.share}` : ''}</span>{/each}</span>
             {#if locked}<span class="badge running">experiment running</span>{/if}
           </div>
         </div>
@@ -140,8 +147,17 @@
         <b>Rule {index + 1}</b>
       {/if}
       <span class="expanded-only">
-        <input class="rule-name" placeholder="name it…" value={rule.description ?? ''}
-          oninput={(e) => (rule.description = e.currentTarget.value)} title="A name for people: EU customers, beta testers" />
+        {#if naming}
+          <!-- svelte-ignore a11y_autofocus: opened by a click on the edit button, to type the name -->
+          <input class="rule-name" placeholder="name it…" value={rule.description ?? ''} autofocus
+            oninput={(e) => (rule.description = e.currentTarget.value)} onblur={() => (naming = false)}
+            onkeydown={(e) => (e.key === 'Enter' || e.key === 'Escape') && (naming = false)}
+            title="A name for people: EU customers, beta testers" />
+        {:else}
+          {#if rule.description?.trim()}<span class="rule-title">{rule.description.trim()}</span>{/if}
+          <button class="icon name-edit" title={rule.description?.trim() ? 'Rename the rule' : 'Name the rule: EU customers, beta testers'}
+            onclick={() => (naming = true)}>✎</button>
+        {/if}
         <span class="serve-label">Serve</span>
         <ServeEditor part="choice" bind:serve={rule} {variations} {fields} {type} {locked} />
       </span>

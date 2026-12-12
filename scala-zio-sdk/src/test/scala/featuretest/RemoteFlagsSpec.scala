@@ -2,7 +2,7 @@ package org.bvakulenko.zio.abff.featuretest
 
 import org.bvakulenko.zio.abff.{EvaluationReason, FeatureService, FeatureServiceLive, FlagConfig, FlagRule, FlagSnapshot, Serve}
 import org.bvakulenko.zio.abff.{EnvironmentName, FeatureName, ProjectName}
-import org.bvakulenko.zio.abff.remote.{CachedFlags, FlagCache, RemoteConfig, RemoteFlags}
+import org.bvakulenko.zio.abff.remote.{CachedFlags, FlagCache, NoFlags, RemoteConfig, RemoteFlags, WithoutFlags}
 import org.bvakulenko.zio.abff.schema.FeatureSchemas
 import ShopFixtures.requestContext
 
@@ -28,11 +28,12 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
     ZLayer(Ref.make(entries).map(MemoryCache(_): FlagCache))
 
   // A port nothing listens on: the server is down
-  private val config = RemoteConfig("http://127.0.0.1:1", ProjectName("visitors"), EnvironmentName("production"), initialWait = Duration.fromMillis(200))
+  private val config = RemoteConfig("http://127.0.0.1:1", ProjectName("visitors"), EnvironmentName("production"), initialWait = Duration.fromMillis(200),
+    withoutFlags = WithoutFlags.ServeFallbacks)
 
   private val anna = Visitor("anna", "anna@acme.com", Nil, "1.0", LocalDate.of(2024, 1, 1))
 
-  private def betaFor(cache: ZLayer[Any, Nothing, FlagCache]) =
+  private def betaFor(cache: ZLayer[Any, Nothing, FlagCache], config: RemoteConfig = config) =
     ZIO
       .serviceWithZIO[FeatureService[VisitorFeatures, RequestContext]](_(VisitorFeatures.Beta).variationDetail(anna))
       .provideSome[RequestContext](
@@ -54,6 +55,14 @@ object RemoteFlagsSpec extends ZIOSpecDefault:
         !otherEnv.value && otherEnv.reason.isInstanceOf[EvaluationReason.Error],
         !noCache.value
       )
+    },
+    test("without flags nor a cache, FailStart (the default) does not start; the cache lets it") {
+      val strict = config.copy(withoutFlags = WithoutFlags.FailStart)
+      val cached = CachedFlags(FlagSnapshot(List(beta), Nil), Instant.parse("2026-12-01T10:00:00Z"))
+      for
+        failed <- betaFor(FlagCache.none, strict).exit
+        fromCache <- betaFor(cacheWith(Map((ProjectName("visitors"), EnvironmentName("production")) -> cached)), strict)
+      yield assertTrue(failed.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[NoFlags]), fromCache.value)
     },
     test("a failing cache does not stop the service") {
       val broken = ZLayer.succeed(new FlagCache:

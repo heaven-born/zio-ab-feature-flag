@@ -287,6 +287,15 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
       saved <- feature(project, environment, name)
     yield saved
 
+  /** The colors of the variations: one each at most, #rrggbb or "" (the UI picks), none twice. */
+  private def checkColors(config: FlagConfig): Either[List[String], Unit] =
+    val picked = config.colors.filter(_.nonEmpty)
+    val errors =
+      Option.when(config.colors.size > config.variations.size)(s"${config.colors.size} colors for ${config.variations.size} variations").toList ++
+        picked.filterNot(_.matches("#[0-9a-fA-F]{6}")).map(c => s"Color '$c' is not #rrggbb") ++
+        picked.groupBy(_.toLowerCase).collect { case (c, cs) if cs.size > 1 => s"Two variations have the color $c" }
+    if errors.isEmpty then Right(()) else Left(errors)
+
   /** A flag ready to be written: checked against its feature and `segments` (as they will be), with the starts of
     * its experiments set. An edit above a running experiment that changes who reaches it starts its next iteration,
     * once asked to (`newIteration`); `restartFor`, the rules whose experiments start their next one anyway. */
@@ -308,6 +317,7 @@ final class FlagService(repository: FlagRepository, experimentStore: ExperimentR
       started = FlagConfig.withExperimentStarts(FlagConfig.withRuleIds(edited), stored.map(_._1), now, stored.fold(now)(_._2))
       _ <- ZIO.when(started.feature != name)(ZIO.fail(ApiError.Invalid(List(s"The flag is for '${started.feature}', not '$name'"))))
       _ <- ZIO.fromEither(FlagChecker.check(started, current.description, segments)).mapError(ApiError.Invalid(_))
+      _ <- ZIO.fromEither(checkColors(started)).mapError(ApiError.Invalid(_))
       running <- experimentStore.list(project, environment, Some(name))
       moved = stored.fold(Nil)((previous, _) => Experiments.audienceChanges(current.description, segments, previous, started, running))
       _ <- ZIO.when(moved.nonEmpty && !newIteration)(ZIO.fail(ApiError.Conflict(moved.map { (e, why) =>

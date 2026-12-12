@@ -2,6 +2,42 @@
 
 export const TOTAL_WEIGHT = 100000
 
+/** The colors a variation can have: its mark in the variations, the share bar, next to its share... */
+export const PALETTE = ['#4c6ef5', '#12b886', '#fab005', '#fa5252', '#7950f2', '#15aabf', '#fd7e14', '#82c91e',
+  '#e64980', '#868e96', '#20c997', '#be4bdb']
+/** The color of a variation by its index alone (where the flag is not at hand). */
+export const variationColor = (i) => PALETTE[i % PALETTE.length]
+
+/** The color of each variation of a flag: the one picked (config.colors, by index), else the next of the palette
+  * that no other variation has (true is green, false red). No two variations get one color. */
+export function variationColors(config) {
+  const n = config.variations.length
+  const colors = new Array(n).fill(null)
+  const taken = new Set()
+  for (let i = 0; i < n; i++) {
+    const c = config.colors?.[i]?.toLowerCase()
+    if (c && /^#[0-9a-f]{6}$/.test(c) && !taken.has(c)) { colors[i] = c; taken.add(c) }
+  }
+  for (let i = 0; i < n; i++) {
+    if (colors[i]) continue
+    // A boolean's own colors: true green, false red
+    const value = config.variations[i]
+    const own = value === true ? '#12b886' : value === false ? '#fa5252' : PALETTE[i % PALETTE.length]
+    const c = !taken.has(own) ? own : PALETTE.find((p) => !taken.has(p)) ?? `hsl(${(i * 47) % 360} 60% 55%)`
+    colors[i] = c
+    taken.add(c)
+  }
+  return colors
+}
+
+/** Picks the color of variation `index` (one of the palette no other variation has). */
+export function setVariationColor(config, index, color) {
+  const colors = [...(config.colors ?? [])]
+  while (colors.length < config.variations.length) colors.push('')
+  colors[index] = color
+  config.colors = colors
+}
+
 export const clone = (value) => JSON.parse(JSON.stringify(value))
 
 /** A new flag for a feature: off, serving the feature's fallback. A boolean one serves true when on and false
@@ -52,6 +88,7 @@ export function toEnumValues(config, values, fallback) {
 /** Replaces the variations of a flag; `indexOf(old value)` is the new index of what served it. */
 function remapVariations(config, variations, indexOf) {
   const index = (i) => indexOf(config.variations[i])
+  delete config.colors // new variations: the palette's colors
   for (const s of [...config.rules, config.fallthrough]) {
     if (s.variation !== undefined) s.variation = index(s.variation)
     if (s.rollout) {
@@ -96,6 +133,7 @@ export function isReferenced(config, index) {
 export function removeVariation(config, index) {
   const shift = (i) => (i > index ? i - 1 : i)
   config.variations.splice(index, 1)
+  if (config.colors) config.colors.splice(index, 1)
   config.offVariation = shift(config.offVariation)
   config.targets = (config.targets ?? []).filter((t) => t.variation !== index).map((t) => ({ ...t, variation: shift(t.variation) }))
   for (const s of serves(config)) {
@@ -150,6 +188,10 @@ export function stripEmpty(config) {
     if (!rule.description?.trim()) delete rule.description
   }
   copy.targets = (copy.targets ?? []).filter((t) => t.values.length > 0)
+  if (copy.colors) {
+    while (copy.colors.length && !copy.colors[copy.colors.length - 1]) copy.colors.pop()
+    if (copy.colors.length === 0) delete copy.colors
+  }
   for (const t of copy.targets) if (!t.attribute) delete t.attribute
   if (copy.targets.length === 0) delete copy.targets
   for (const s of [...copy.rules, copy.fallthrough]) {

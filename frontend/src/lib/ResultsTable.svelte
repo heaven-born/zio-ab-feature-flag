@@ -1,5 +1,5 @@
 <script>
-  import { variationLabel } from './flag.js'
+  import VariationTag from './VariationTag.svelte'
 
   /** The results of an iteration of an experiment (IterationResults): per unit kind, each variation against the
     * control. `variations`: the variation values the iteration tested. */
@@ -61,7 +61,7 @@
         {#each group.variations as v (v.variation)}
           <tr class={verdict(v)}>
             <td>
-              {variationLabel(variations, v.variation, type)}
+              <VariationTag {variations} index={v.variation} {type} />
               {#if v.control}<span class="badge">control</span>{/if}
             </td>
             <td>{v.units.toLocaleString()}</td>

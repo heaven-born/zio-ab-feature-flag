@@ -111,7 +111,9 @@ object Target:
 
 /** The flag of one feature, as the UI configures it, a server stores it and the SDK receives it.
   * Evaluation: when off, `offVariation`; else the variation of the target listing the context; else what the first
-  * rule that matches serves; else `fallthrough`. Variations are referenced by their index in `variations`. */
+  * rule that matches serves; else `fallthrough`. Variations are referenced by their index in `variations`.
+  * `colors`: how the UI marks each variation, by index (#rrggbb, or "" for one it picks): for people only, no
+  * evaluation reads it. */
 final case class FlagConfig(
   feature: FeatureName,
   on: Boolean,
@@ -119,7 +121,8 @@ final case class FlagConfig(
   rules: List[FlagRule],
   fallthrough: Serve,
   offVariation: Int,
-  targets: List[Target] = Nil
+  targets: List[Target] = Nil,
+  colors: List[String] = Nil
 )
 
 object FlagConfig:

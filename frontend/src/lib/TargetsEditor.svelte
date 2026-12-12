@@ -1,6 +1,10 @@
 <script>
-  import { untrack } from 'svelte'
-  import { keyFields, variationLabel } from './flag.js'
+  import { untrack, getContext } from 'svelte'
+  import { keyFields, variationColor, variationLabel } from './flag.js'
+
+  // The variations' colors, as the flag editor resolves them (picked, else the palette's)
+  const colorContext = getContext('colors')
+  const colorOf = (i) => colorContext?.of(i) ?? variationColor(i)
 
   /** Individual targets: per variation, the keys that get it. config.targets: [{ variation, values, attribute? }] */
   let { config = $bindable(), fields, type } = $props()
@@ -41,7 +45,7 @@
   <div class="targets">
     {#each config.variations as _, i}
       <div class="target">
-        <span class="variation-name">{variationLabel(config.variations, i, type)}</span>
+        <span class="variation-name"><span class="swatch" style="background: {colorOf(i)}"></span>{variationLabel(config.variations, i, type)}</span>
         <input
           value={texts[i] ?? ''}
           oninput={(e) => { texts[i] = e.currentTarget.value; update() }}

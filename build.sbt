@@ -79,6 +79,8 @@ lazy val zioSdkExample = (project in file("scala-zio-sdk-example"))
     publish / skip := true,
     run / fork := true,
     run / connectInput := true,
+    // The health endpoints of LiveMain (readiness: FlagsReady)
+    libraryDependencies += "dev.zio" %% "zio-http" % "3.12.0",
     featureTasks("org.bvakulenko.zio.abff.example.ShopManifest")
   )
 

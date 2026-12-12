@@ -6,6 +6,7 @@ import metadata.{Compatibility, IncompatibleFeatures, MetadataClient}
 import schema.FeatureSchemas
 
 import zio.json.DecoderOps
+import zio.metrics.Metric
 import zio.{Clock, Duration, IO, Promise, Ref, Schedule, Tag, Task, UIO, ZIO, ZLayer}
 
 import java.io.{BufferedReader, InputStream, InputStreamReader}
@@ -19,7 +20,10 @@ import java.nio.charset.StandardCharsets
   *  - `environment`: where this app runs (development, production...), as created in the UI: flags are configured
   *    per environment. A project or environment the server does not know is refused (and retried, like a lost
   *    connection);
-  *  - `initialWait`: how long building the layer waits for the first flags (then the fallbacks are served until they come);
+  *  - `initialWait`: how long building the layer waits for the first flags;
+  *  - `withoutFlags`: what the app does when neither the server (in initialWait) nor the cache gives flags at
+  *    startup: FailStart (the default) fails the layer with NoFlags; ServeFallbacks starts serving the fallbacks of
+  *    the features until flags come, warning every `fallbackWarning`;
   *  - `idleTimeout`: a connection without any data (the server sends a heartbeat every 15 s) is considered dead;
   *  - reconnects back off from `minBackoff` to `maxBackoff`;
   *  - `cacheTimeout`: how long a FlagCache may take to load or save before RemoteFlags goes on without it;
@@ -34,8 +38,39 @@ final case class RemoteConfig(
   minBackoff: Duration = Duration.fromMillis(500),
   maxBackoff: Duration = Duration.fromSeconds(30),
   cacheTimeout: Duration = Duration.fromSeconds(2),
-  checkFeatures: Boolean = true
+  checkFeatures: Boolean = true,
+  withoutFlags: WithoutFlags = WithoutFlags.FailStart,
+  fallbackWarning: Duration = Duration.fromSeconds(30)
 )
+
+/** What an app does when it has no flags at startup: the server cannot be reached and no FlagCache has them.
+  * The fallbacks in the code may be behind the flags (a feature on for everyone for months, its fallback still
+  * false; a feature turned off in an incident), so serving them is not always safe. */
+enum WithoutFlags:
+  /** Do not start: building RemoteFlags.layer fails with NoFlags (a deploy waits for the old instances). */
+  case FailStart
+  /** Start, serving the fallbacks until the flags come (logged as a warning, every fallbackWarning). */
+  case ServeFallbacks
+
+/** RemoteFlags got no flags at startup, from the server nor the cache, and RemoteConfig.withoutFlags is FailStart. */
+final case class NoFlags(baseUrl: String, project: ProjectName, environment: EnvironmentName, waited: Duration)
+    extends RuntimeException(
+      s"No flags of $project in $environment: $baseUrl gave none in ${waited.toMillis} ms and no FlagCache has them. " +
+        "Not starting, as the fallbacks in the code may differ from the flags (RemoteConfig.withoutFlags = FailStart). " +
+        "Give a FlagCache, raise RemoteConfig.initialWait, or set RemoteConfig.withoutFlags = WithoutFlags.ServeFallbacks " +
+        "to start serving the fallbacks until the flags come."
+    )
+
+/** Whether the app has flags (from the server or the cache) rather than the fallbacks: for a readiness probe, so
+  * an instance gets traffic once it serves the flags. RemoteFlags.layer provides it. */
+final class FlagsReady private[remote] (has: Ref[Boolean], first: Promise[Nothing, Unit]):
+  /** Has flags now. */
+  def ready: UIO[Boolean] = has.get
+  /** Waits until it has. */
+  def await: UIO[Unit] = first.await
+
+object FlagsReady:
+  def ready: ZIO[FlagsReady, Nothing, Boolean] = ZIO.serviceWithZIO[FlagsReady](_.ready)
 
 /** Flags from the flag server (backend/), kept up to date by a stream of the flags of the project in its
   * environment (Server-Sent Events): all of them on connection, and again on every change.
@@ -47,20 +82,26 @@ final case class RemoteConfig(
   * logged (they serve their fallbacks). If the server cannot be reached then, the check is made on connection, and a
   * misfit is logged as an error.
   *
-  * When the server is down or the connection is lost, evaluations go on with the last flags (or the cached ones, or
-  * the fallbacks, before the first ones) while it reconnects with a backoff.
+  * When the server is down or the connection is lost, evaluations go on with the last flags (or the cached ones)
+  * while it reconnects with a backoff. Without either at startup, RemoteConfig.withoutFlags decides: fail (the
+  * default) or serve the fallbacks. FlagsReady says whether it has flags, for a readiness probe; the gauge
+  * abff_serving_fallbacks is 1 while it serves the fallbacks.
   * The flags received are saved to a FlagCache, to start from them when the server is down at startup. */
 object RemoteFlags:
 
   private case class StreamLost(reason: String) extends RuntimeException(reason)
 
+  /** Serving the fallbacks (no flags yet): 1, else 0. */
+  val servingFallbacks = Metric.gauge("abff_serving_fallbacks")
+
   /** Needs the FlagCache to start from when the server is down: FlagCache.none for none. Fails with
-    * IncompatibleFeatures if the server's features do not fit the code. */
+    * IncompatibleFeatures if the server's features do not fit the code, and with NoFlags if it has no flags at
+    * startup and withoutFlags is FailStart. */
   def layer[F[_, _], C](config: RemoteConfig)(using
     Tag[FeatureSchemas[F, C]],
     Tag[FlagStore[F]]
-  ): ZLayer[FeatureSchemas[F, C] & FlagCache, IncompatibleFeatures, FlagStore[F]] =
-    ZLayer.scoped {
+  ): ZLayer[FeatureSchemas[F, C] & FlagCache, IncompatibleFeatures | NoFlags, FlagStore[F] & FlagsReady] =
+    ZLayer.scopedEnvironment {
       for
         schemas <- ZIO.service[FeatureSchemas[F, C]]
         cache <- ZIO.service[FlagCache]
@@ -73,14 +114,34 @@ object RemoteFlags:
         _ <- ZIO.when(config.checkFeatures)(checkAtStart(config, metadata, schemas, checked))
         cached <- loadCached(config, cache, schemas, store)
         first <- Promise.make[Nothing, Unit]
+        hasFlags <- Ref.make(cached)
+        anyFlags <- Promise.make[Nothing, Unit]
+        _ <- ZIO.when(cached)(anyFlags.succeed(()))
         _ <- keepConnected(config, client, metadata, schemas, store, cache, first, checked).forkScoped
         received <- first.await.timeout(config.initialWait)
-        _ <- ZIO.when(received.isEmpty)(
-               ZIO.logWarning(
-                 s"No flags from ${config.baseUrl} yet: serving ${if cached then "the cached flags" else "the fallbacks"} until they come"
-               )
-             )
-      yield store: FlagStore[F]
+        _ <- (first.await *> hasFlags.set(true) *> anyFlags.succeed(())).forkScoped
+        _ <- (received, cached, config.withoutFlags) match
+               case (Some(_), _, _) => servingFallbacks.set(0.0)
+               case (None, true, _) =>
+                 servingFallbacks.set(0.0) *>
+                   ZIO.logWarning(s"No flags from ${config.baseUrl} yet: serving the cached flags until they come")
+               case (None, false, WithoutFlags.FailStart) =>
+                 val error = NoFlags(config.baseUrl, config.project, config.environment, config.initialWait)
+                 ZIO.logError(error.getMessage) *> ZIO.fail(error)
+               case (None, false, WithoutFlags.ServeFallbacks) =>
+                 servingFallbacks.set(1.0) *> warnWhileFallbacks(config, anyFlags).forkScoped.unit
+      yield zio.ZEnvironment[FlagStore[F], FlagsReady](store, FlagsReady(hasFlags, anyFlags))
+    }
+
+  /** Warns now and every fallbackWarning while the fallbacks are served (no flags yet); says when the flags come. */
+  private def warnWhileFallbacks(config: RemoteConfig, anyFlags: Promise[Nothing, Unit]): UIO[Unit] =
+    Clock.instant.flatMap { since =>
+      val warn = ZIO.logWarning(
+        s"Serving the FALLBACKS of every feature since $since: no flags from ${config.baseUrl} yet and no cached ones " +
+          "(RemoteConfig.withoutFlags = ServeFallbacks). They may differ from the flags; check the flag server."
+      )
+      (warn *> ZIO.sleep(config.fallbackWarning)).forever.race(anyFlags.await) *>
+        servingFallbacks.set(0.0) *> ZIO.logInfo(s"Flags received from ${config.baseUrl}: no longer serving the fallbacks")
     }
 
   /** The server's features of the project against the code: a misfit fails; a server that cannot be reached in

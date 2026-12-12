@@ -200,6 +200,19 @@ own. Implement `FlagCache` (`load` and `save` of `CachedFlags` by project and en
 anything else, and provide its layer. `FlagCache.none` means no cache. A cache that fails or takes longer than
 `RemoteConfig.cacheTimeout` is logged and skipped: it never stops the service.
 
+With neither (the server gives no flags in `RemoteConfig.initialWait`, and no cache has them), `RemoteConfig.withoutFlags`
+decides. The fallbacks in the code may be behind the flags (a feature on for everyone for months, its fallback still
+`false`; a feature turned off in an incident), so the default does not serve them:
+
+- `WithoutFlags.FailStart` (the default): building `RemoteFlags.layer` fails with `NoFlags`, its message saying how to
+  change that. A deploy then waits on the old instances;
+- `WithoutFlags.ServeFallbacks`: the service starts serving the fallbacks until the flags come, and logs a warning
+  every `RemoteConfig.fallbackWarning` (30 s) meanwhile. The gauge `abff_serving_fallbacks` is 1 while it does.
+
+`RemoteFlags.layer` also provides `FlagsReady`: `ready` is true once the service has flags, from the server or the
+cache. Wire it to a readiness probe, so an instance gets traffic only when it serves the flags. The live example serves it at
+`GET /health/ready` (200 or 503), next to `GET /health/live`, on `HEALTH_PORT` (9090 by default).
+
 ### In tests
 
 `TestFlags.layer` provides a `FlagStore` together with `TestFlags`. Use `TestFlags` to set typed values from code, with

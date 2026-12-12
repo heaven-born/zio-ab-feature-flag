@@ -1,6 +1,14 @@
 <script>
-  import { isEnumList, isReferenced, isStandardBoolean, removeVariation, toEnumValues, toStandardBoolean } from './flag.js'
+  import { getContext } from 'svelte'
+  import { isEnumList, isReferenced, isStandardBoolean, removeVariation, toEnumValues, toStandardBoolean, setVariationColor, variationColor, formatValue } from './flag.js'
   import JsonInput from './JsonInput.svelte'
+  import ColorPicker from './ColorPicker.svelte'
+
+  // The variations' colors, as the flag editor resolves them (picked, else the palette's)
+  const colorContext = getContext('colors')
+  const colorOf = (i) => colorContext?.of(i) ?? variationColor(i)
+  // The colors of the variations other than `i`: not offered to it
+  const takenBy = (i) => config.variations.map((_, j) => j).filter((j) => j !== i).map(colorOf)
 
   /** `values` and `fallback`: an enum's values and the fallback, as the code publishes them. */
   let { config = $bindable(), type, values = [], fallback = null } = $props()
@@ -23,8 +31,7 @@
   <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
   {#if isEnumList(config.variations, values)}
     <div class="boolean-variations">
-      {#each values as value}<span class="bool enum" class:fallback={value === fallback}
-        title={value === fallback ? 'The fallback in the code: served when the flag cannot be evaluated' : ''}>{value}</span>{/each}
+      {#each values as value}<span class="bool enum"><ColorPicker color={colorOf(config.variations.indexOf(value))} taken={takenBy(config.variations.indexOf(value))} onpick={(c) => setVariationColor(config, config.variations.indexOf(value), c)} />{value}</span>{/each}
     </div>
   {:else}
     <div class="alert warn">
@@ -39,8 +46,8 @@
   <!-- A boolean flag serves false or true: nothing to add, remove or edit -->
   {#if isStandardBoolean(config.variations)}
     <div class="boolean-variations">
-      <span class="bool false">false</span>
-      <span class="bool true">true</span>
+      <span class="bool false"><ColorPicker color={colorOf(0)} taken={takenBy(0)} onpick={(c) => setVariationColor(config, 0, c)} />false</span>
+      <span class="bool true"><ColorPicker color={colorOf(1)} taken={takenBy(1)} onpick={(c) => setVariationColor(config, 1, c)} />true</span>
     </div>
   {:else}
     <div class="alert warn">
@@ -53,13 +60,12 @@
 <div class="variations">
   {#each config.variations as value, i}
     <div class="variation">
-      <span class="index">#{i}</span>
+      <span class="index"><ColorPicker color={colorOf(i)} taken={takenBy(i)} onpick={(c) => setVariationColor(config, i, c)} />#{i}</span>
       {#if type === 'enum'}
   <!-- An enum flag serves the enum's values, as the code has them: nothing to add, remove or edit -->
   {#if isEnumList(config.variations, values)}
     <div class="boolean-variations">
-      {#each values as value}<span class="bool enum" class:fallback={value === fallback}
-        title={value === fallback ? 'The fallback in the code: served when the flag cannot be evaluated' : ''}>{value}</span>{/each}
+      {#each values as value}<span class="bool enum"><ColorPicker color={colorOf(config.variations.indexOf(value))} taken={takenBy(config.variations.indexOf(value))} onpick={(c) => setVariationColor(config, config.variations.indexOf(value), c)} />{value}</span>{/each}
     </div>
   {:else}
     <div class="alert warn">

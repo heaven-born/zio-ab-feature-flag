@@ -1,7 +1,9 @@
 <script>
   import { api, experimentsHash, featureHash } from './api.js'
-  import { variationLabel } from './flag.js'
-  import { changeText, date, defaultAudience, differences, ruleLabel, snapshotOf, splitLabel } from './experiments.js'
+  import { variationColors, variationLabel } from './flag.js'
+  import VariationTag from './VariationTag.svelte'
+  import { setContext } from 'svelte'
+  import { changeText, date, defaultAudience, differences, ruleLabel, snapshotOf } from './experiments.js'
   import StartExperimentDialog from './StartExperimentDialog.svelte'
   import ResultsTable from './ResultsTable.svelte'
   import StopExperimentDialog from './StopExperimentDialog.svelte'
@@ -90,6 +92,16 @@
   const run = $derived(experiment?.iterations.find((i) => i.number === iteration))
   const snapshot = $derived(run?.snapshot)
   const last = $derived(experiment?.iterations[experiment.iterations.length - 1])
+
+  // The colors of the variations shown: as the flag has them now, for the variations it still has at their index
+  const colors = $derived.by(() => {
+    const shown = snapshot ?? last?.snapshot
+    if (!shown) return []
+    const flag = view?.flag?.config
+    const same = (i) => flag && JSON.stringify(flag.variations[i]) === JSON.stringify(shown.variations[i])
+    return variationColors({ variations: shown.variations, colors: shown.variations.map((_, i) => (same(i) ? flag.colors?.[i] ?? '' : '')) })
+  })
+  setContext('colors', { of: (i) => colors[i] })
 
   // Running it again: on its rule as it is saved now, when the rule still serves a rollout and runs no other experiment
   const now = $derived(experiment && view ? snapshotOf(view.flag?.config, experiment.rule) : null)
@@ -197,7 +209,7 @@
     <dt>Feature</dt><dd><a href={featureHash(project, env, experiment.feature)}>{experiment.feature}</a></dd>
     <dt>Metrics</dt><dd>{experiment.metrics.length ? `${experiment.metrics[0]} (primary)${experiment.metrics.slice(1).map((m) => `, ${m}`).join('')}` : '—'}</dd>
     {#if experiment.winner != null}
-      <dt>Winner</dt><dd><b>{variationLabel(last.snapshot.variations, experiment.winner, type)}</b></dd>
+      <dt>Winner</dt><dd><b><VariationTag variations={last.snapshot.variations} index={experiment.winner} {type} /></b></dd>
     {/if}
   </dl>
 
@@ -222,8 +234,8 @@
           {:else if defaultAudience(snapshot)}<span class="muted small">— {defaultAudience(snapshot)}</span>{/if}
           {#if run.stopReason === 'the rule was deleted'}<span class="muted small">(deleted)</span>{/if}
         </dd>
-        <dt>Split</dt><dd>{splitLabel(snapshot, type)}</dd>
-        <dt>Control</dt><dd>{variationLabel(snapshot.variations, snapshot.control, type)}</dd>
+        <dt>Split</dt><dd>{#each snapshot.weights.filter((w) => w.weight > 0) as w, k}{k > 0 ? ' / ' : ''}<VariationTag variations={snapshot.variations} index={w.variation} {type} /> {w.weight / 1000}%{/each}</dd>
+        <dt>Control</dt><dd><VariationTag variations={snapshot.variations} index={snapshot.control} {type} /></dd>
         <dt>Unit</dt><dd>{snapshot.bucketBy ?? `the key (${snapshot.unitKind})`}{#if snapshot.seed != null} <span class="muted small">· seed {snapshot.seed}</span>{/if}</dd>
         {#if run.number > 1}
           <dt>Changes</dt>
@@ -258,8 +270,8 @@
     {#each guardrails as g}
       <div class="alert warn small">
         ⚠ <b>{g.metric}</b> {g.sure ? 'is worse' : 'is probably worse'} with
-        {variationLabel(snapshot?.variations ?? [], g.variation, type)} than with
-        {variationLabel(snapshot?.variations ?? [], g.control, type)}:
+        <VariationTag variations={snapshot?.variations ?? []} index={g.variation} {type} /> than with
+        <VariationTag variations={snapshot?.variations ?? []} index={g.control} {type} />:
         {g.lift > 0 ? '+' : ''}{(g.lift * 100).toFixed(1)}% (p {g.pValue < 0.001 ? '< 0.001' : `= ${g.pValue.toFixed(3)}`}){g.lower ? ', and lower is better' : ''}.
         A secondary metric guards against harm: check it before rolling the variation out.
         {#if metric !== g.metric}<button class="link small" onclick={() => (metric = g.metric)}>Show it</button>{/if}

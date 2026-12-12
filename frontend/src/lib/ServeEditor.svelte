@@ -1,5 +1,10 @@
 <script>
-  import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel } from './flag.js'
+  import { getContext } from 'svelte'
+  import { TOTAL_WEIGHT, bucketFields, keyField, variationLabel, variationColor } from './flag.js'
+
+  // The variations' colors, as the flag editor resolves them (picked, else the palette's)
+  const colorContext = getContext('colors')
+  const colorOf = (i) => colorContext?.of(i) ?? variationColor(i)
 
   /** What a rule or the default rule serves: { variation } or { rollout }.
     * part: 'choice' (the radios and the variation), 'rollout' (the percentages, when a rollout) or both.
@@ -9,7 +14,6 @@
   const lockedTitle = 'An experiment runs on this rule: stop it to change it'
 
   const key = $derived(keyField(fields))
-  const group = `serve-${nextGroup++}` // the radios of this editor
 
   function evenWeights() {
     const n = variations.length
@@ -76,9 +80,6 @@
   // takes the rest, with more the total says what is left
   const STEPS = [1, 5, 10, 25, 50, 100]
 
-  // A color for each variation, in the share bar and next to its share
-  const COLORS = ['#4c6ef5', '#12b886', '#fab005', '#fa5252', '#7950f2', '#15aabf', '#fd7e14', '#82c91e']
-  const colorOf = (i) => COLORS[i % COLORS.length]
 
   // The shares that changed (the one set, the ones that adjusted to keep 100%) light up for a moment
   // (while sliding, until it stops)
@@ -99,30 +100,25 @@
 
 </script>
 
-<script module>
-  let nextGroup = 0
-</script>
-
 <!-- A percentage rollout between the variations, or one variation (picked in the list) -->
 <div class="serve">
   {#if part !== 'rollout'}
   <fieldset class="lockable inline" disabled={locked} title={locked ? lockedTitle : ''}>
   <!-- A rollout needs two variations to split between -->
-  <label class="radio" class:disabled={variations.length < 2 && !serve.rollout}
-    title={variations.length < 2 ? 'Add a second variation to split between' : ''}>
-    <input type="radio" name={group} checked={!!serve.rollout} onchange={toRollout}
-      disabled={variations.length < 2 && !serve.rollout} />
-    percentage rollout
-  </label>
-  <label class="radio">
-    <input type="radio" name={group} checked={!serve.rollout} onchange={toVariation} />
-    {#if serve.rollout}<span class="as-select">one variation</span>{:else}
+  <div class="segmented serve-choice">
+    <button class:active={!!serve.rollout} onclick={toRollout} disabled={variations.length < 2 && !serve.rollout}
+      title={variations.length < 2 ? 'Add a second variation to split between' : 'Split the contexts between variations'}>Percentage rollout</button>
+    <button class:active={!serve.rollout} onclick={toVariation} title="Serve everyone here one variation">One variation</button>
+  </div>
+  {#if !serve.rollout}
+    <!-- The color of the variation served, in the closed list (an open native list cannot show colors) -->
+    <span class="colored-select">
+      <span class="swatch" style="background: {colorOf(serve.variation ?? 0)}"></span>
       <select value={serve.variation ?? 0} onchange={(e) => (serve.variation = Number(e.currentTarget.value))}>
         {#each variations as _, i}<option value={i}>{variationLabel(variations, i, type)}</option>{/each}
       </select>
-      <span class="as-select">variation</span>
-    {/if}
-  </label>
+    </span>
+  {/if}
   </fieldset>
   {/if}
 

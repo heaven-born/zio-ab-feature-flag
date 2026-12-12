@@ -1,6 +1,6 @@
 <script>
   import { api } from './api.js'
-  import { variationLabel } from './flag.js'
+  import VariationTag from './VariationTag.svelte'
 
   /** Stops a running experiment: the winner, if one is picked, and whether its rule then serves it. */
   let { project, env, experiment, type, onstopped } = $props()
@@ -43,7 +43,7 @@
     <legend>Winner</legend>
     <label class="radio"><input type="radio" bind:group={winner} value="" /> No winner</label>
     {#each served as v}
-      <label class="radio"><input type="radio" bind:group={winner} value={String(v)} /> {variationLabel(snapshot.variations, v, type)}</label>
+      <label class="radio"><input type="radio" bind:group={winner} value={String(v)} /> <VariationTag variations={snapshot.variations} index={v} {type} /></label>
     {/each}
   </fieldset>
   <label class="check-label" class:disabled={winner === ''}>

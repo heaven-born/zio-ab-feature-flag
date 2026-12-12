@@ -4,9 +4,10 @@ package example
 import ShopFeatures.*
 import ShopMetrics.*
 import analytics.{Analytics, AnalyticsConfig, Metrics}
-import remote.{FlagCache, RemoteConfig, RemoteFlags}
+import remote.{FlagCache, FlagsReady, RemoteConfig, RemoteFlags}
 import schema.FeatureSchemas
 
+import zio.http.{Method, Response, Routes, Server, Status, handler}
 import zio.{Console, Duration, Ref, Schedule, ZIO, ZIOAppDefault, ZLayer}
 
 import java.time.{LocalDate, LocalTime}
@@ -25,7 +26,12 @@ import java.time.temporal.ChronoUnit
   * flags, reconnecting until the server is back.
   *
   * Evaluations in an experiment (a rollout marked Experiment in the UI) are sent as exposures, and every visit sends
-  * the shop's metrics (a checkout, its revenue): the UI shows the results of the experiment for them. */
+  * the shop's metrics (a checkout, its revenue): the UI shows the results of the experiment for them.
+  *
+  * Health endpoints, on HEALTH_PORT (9090 by default; give another to a second instance):
+  *  - GET /health/live: 200 while the app runs (a liveness probe);
+  *  - GET /health/ready: 200 once it serves flags (from the server or the cache), else 503 (a readiness probe), as
+  *    FlagsReady says. */
 object LiveMain extends ZIOAppDefault:
 
   type Features = FeatureService[ShopFeatures, RequestInfo]
@@ -64,6 +70,16 @@ object LiveMain extends ZIOAppDefault:
       visit(customer, order).provideSome[Features & Metrics[ShopMetrics]](ZLayer.succeed(request))
     }
 
+  private val healthPort = sys.env.get("HEALTH_PORT").flatMap(_.toIntOption).getOrElse(9090)
+
+  /** Liveness and readiness: ready once the app serves flags, not the fallbacks. */
+  private val health = Routes(
+    Method.GET / "health" / "live" -> handler(Response.text("live")),
+    Method.GET / "health" / "ready" -> handler(
+      FlagsReady.ready.map(ready => if ready then Response.text("ready") else Response.text("no flags yet").status(Status.ServiceUnavailable))
+    )
+  )
+
   /** Evaluates every second; prints when anything changed. */
   private val program: ZIO[Features & Metrics[ShopMetrics], Nothing, Unit] =
     Ref.make(List.empty[String]).flatMap { last =>
@@ -79,7 +95,8 @@ object LiveMain extends ZIOAppDefault:
     }
 
   def run =
-    program.provide(
+    (program <&> Server.serve(health)).provide(
+      Server.defaultWithPort(healthPort),
       FeatureSchemas.layer[ShopFeatures, RequestInfo],
       RemoteFlags.layer[ShopFeatures, RequestInfo](
         RemoteConfig(baseUrl = baseUrl, project = ShopManifest.project, environment = environment)
@@ -88,6 +105,7 @@ object LiveMain extends ZIOAppDefault:
       Analytics.http(baseUrl, AnalyticsConfig(ShopManifest.project, environment, service = "shop-live")),
       FeatureServiceLive.withAnalytics[ShopFeatures, RequestInfo],
       Metrics.layer[ShopMetrics],
-      // Where the last flags are kept for a start while the server is down: none here; a file or Redis in production
+      // Where the last flags are kept for a start while the server is down: none here; a file or Redis in production.
+      // Without the server nor a cache, the app does not start (RemoteConfig.withoutFlags = FailStart, the default)
       FlagCache.none
     )
