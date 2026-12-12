@@ -11,7 +11,8 @@
     bare = false, // only the conditions: no title, moving, removing or serve
     reach = null, // when evaluation never gets to it: { reach: 'never' | 'shadowed', by }
     labels = [], // how the rules of the flag are called, by index
-    folding = null // { collapsed, n }: Collapse all / Expand all, pressed n times
+    folding = null, // { collapsed, n }: Collapse all / Expand all, pressed n times
+    focused = 0 // linked to (a tick, once the flag is shown): unfolded, scrolled to and lit up for a moment
   } = $props()
 
   const kinds = $derived([...new Set(fields.map((f) => f.kind))])
@@ -27,6 +28,18 @@
   let collapsed = $state(untrack(() => folding?.collapsed ?? false))
   $effect(() => {
     if (folding?.n) collapsed = folding.collapsed
+  })
+
+  let root = $state()
+  let lit = $state(false)
+  $effect(() => {
+    if (!focused) return
+    untrack(() => {
+      collapsed = false
+      lit = true
+      setTimeout(() => root?.scrollIntoView({ block: 'center' }), 50)
+      setTimeout(() => (lit = false), 1800)
+    })
   })
   const serves = $derived(
     rule.rollout
@@ -108,7 +121,7 @@
   }
 </script>
 
-<div class="rule" class:bare class:collapsed>
+<div class="rule" class:bare class:collapsed class:focused={lit} bind:this={root}>
   <div class="rule-head">
     {#if !bare}
       <button class="icon fold" title={collapsed ? 'Expand the rule' : 'Collapse the rule'} aria-expanded={!collapsed}

@@ -19,6 +19,10 @@ export const date = (ms) => (ms == null ? '' : new Date(ms).toLocaleString())
 export const shortDate = (ms) =>
   ms == null ? '' : new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
+/** A date with its time, to the minute: Dec 12, 2026, 14:05. */
+export const shortDateTime = (ms) =>
+  ms == null ? '' : new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+
 /** The running experiment of a rule (its id, or 'fallthrough'), and how many it has had. */
 export function ofRule(experiments, rule) {
   const all = experiments.filter((x) => x.rule === rule)

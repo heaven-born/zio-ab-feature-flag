@@ -86,20 +86,26 @@ export const api = {
 export const listHash = (project, env) => `#/${e(project)}/${e(env)}`
 export const segmentsHash = (project, env) => `#/${e(project)}/${e(env)}/segments`
 export const metricsHash = (project, env) => `#/${e(project)}/${e(env)}/metrics`
-export const featureHash = (project, env, feature) => `#/${e(project)}/${e(env)}/feature/${e(feature)}`
+/** A flag's page; with `rule` (a rule's id, or 'fallthrough'), the editor scrolls to that rule. */
+export const featureHash = (project, env, feature, rule = null) =>
+  `#/${e(project)}/${e(env)}/feature/${e(feature)}${rule ? `?rule=${e(rule)}` : ''}`
 export const experimentsHash = (project, env, filter = {}) => {
   const query = new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString()
   return `#/${e(project)}/${e(env)}/experiments${query ? `?${query}` : ''}`
 }
-export const experimentHash = (project, env, id) => `#/${e(project)}/${e(env)}/experiments/${e(id)}`
+/** An experiment's page; `from`: the filters of the list it was opened from, which its back link returns to. */
+export const experimentHash = (project, env, id, from = {}) => {
+  const query = new URLSearchParams(Object.entries(from).filter(([, v]) => v)).toString()
+  return `#/${e(project)}/${e(env)}/experiments/${e(id)}${query ? `?${query}` : ''}`
+}
 
 export function parseHash(hash) {
   const [path, search = ''] = hash.replace(/^#\/?/, '').split('?')
   const parts = path.split('/').filter((p) => p !== '').map(decodeURIComponent)
   const query = Object.fromEntries(new URLSearchParams(search))
   const [project = null, env = null] = parts
-  if (parts.length === 4 && parts[2] === 'feature') return { project, env, name: parts[3] }
-  if (parts.length === 4 && parts[2] === 'experiments') return { project, env, page: 'experiment', id: parts[3] }
+  if (parts.length === 4 && parts[2] === 'feature') return { project, env, name: parts[3], query }
+  if (parts.length === 4 && parts[2] === 'experiments') return { project, env, page: 'experiment', id: parts[3], query }
   if (parts.length === 3 && ['segments', 'metrics', 'experiments'].includes(parts[2])) return { project, env, page: parts[2], query }
   return { project, env }
 }

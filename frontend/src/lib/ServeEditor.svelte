@@ -48,24 +48,37 @@
     serve.rollout.weights = next.map((weight, variation) => ({ variation, weight }))
   }
 
-  /** A share typed in or slid to: the others make up the difference, the next variations first, then the previous ones,
-    * so the shares still add up to 100%. */
+  /** A share typed in. With two variations the other one makes up 100%; with more, the others stay as they are
+    * (nothing moves by surprise): the total says what is left, and `restTo` puts it on one of them. */
+  let lastSet = $state(null)
   function setWeight(i, percent) {
     const next = [...shares]
-    const wanted = Math.min(TOTAL_WEIGHT, Math.max(0, Math.round(Number(percent || 0) * (TOTAL_WEIGHT / 100))))
-    let delta = wanted - next[i]
-    next[i] = wanted
-    const others = [...next.keys()].filter((j) => j > i).concat([...next.keys()].filter((j) => j < i).reverse())
-    for (const j of others) {
-      if (delta === 0) break
-      const take = delta < 0 ? delta : Math.min(next[j], delta)
-      next[j] -= take
-      delta -= take
+    next[i] = Math.min(TOTAL_WEIGHT, Math.max(0, Math.round(Number(percent || 0) * (TOTAL_WEIGHT / 100))))
+    if (next.length === 2) {
+      next[1 - i] = TOTAL_WEIGHT - next[i]
+      if (next[1 - i] !== shares[1 - i]) flash(1 - i)
     }
-    // the share set and those that adjusted
-    next.forEach((weight, j) => { if (weight !== shares[j]) flash(j) })
+    lastSet = i
     setShares(next)
   }
+
+  // Where what is left (or too much) goes: the first variation, other than the one just set, that can take it
+  const rest = $derived(TOTAL_WEIGHT - shares.reduce((a, b) => a + b, 0))
+  const restTo = $derived(rest === 0 ? null : shares.findIndex((w, j) => j !== lastSet && w + rest >= 0))
+  function putRest() {
+    const next = [...shares]
+    next[restTo] += rest
+    flash(restTo)
+    setShares(next)
+  }
+
+  // Common shares, in one click next to each variation (rolling one out step by step): with two variations the other
+  // takes the rest, with more the total says what is left
+  const STEPS = [1, 5, 10, 25, 50, 100]
+
+  // A color for each variation, in the share bar and next to its share
+  const COLORS = ['#4c6ef5', '#12b886', '#fab005', '#fa5252', '#7950f2', '#15aabf', '#fd7e14', '#82c91e']
+  const colorOf = (i) => COLORS[i % COLORS.length]
 
   // The shares that changed (the one set, the ones that adjusted to keep 100%) light up for a moment
   // (while sliding, until it stops)
@@ -117,40 +130,55 @@
     {@const total = weights.reduce((sum, w) => sum + w.weight, 0)}
     <div class="rollout">
       <fieldset class="lockable" disabled={locked} title={locked ? lockedTitle : ''}>
+      <div class="share-bar" aria-hidden="true">
+        {#each variations as _, i}
+          {#if weightOf(i) > 0}
+            <div style="width: {(weightOf(i) * 100) / Math.max(total, TOTAL_WEIGHT)}%; background: {colorOf(i)}"
+              title="{variationLabel(variations, i, type)}: {weightOf(i) / (TOTAL_WEIGHT / 100)}%"></div>
+          {/if}
+        {/each}
+      </div>
+      <!-- One grid for all the variations: their names take the room of the longest, the buttons line up -->
+      <div class="weights">
       {#each variations as _, i}
         <div class="weight" class:flash={flashing.includes(i)}>
           <input type="number" min="0" max="100" step="0.001" value={weightOf(i) / (TOTAL_WEIGHT / 100)}
             onchange={(e) => setWeight(i, e.currentTarget.value)} />
           <span class="pct">%</span>
-          <span class="variation-name">{variationLabel(variations, i, type)}</span>
-          <input type="range" min="0" max="100" step="1" value={weightOf(i) / (TOTAL_WEIGHT / 100)}
-            oninput={(e) => setWeight(i, e.currentTarget.value)} title="{variationLabel(variations, i, type)}: {weightOf(i) / (TOTAL_WEIGHT / 100)}%" />
+          <span class="variation-name"><span class="swatch" style="background: {colorOf(i)}"></span>{variationLabel(variations, i, type)}</span>
+          {#if !locked}
+            <div class="segmented steps">
+              {#each STEPS as step}
+                <button class:active={weightOf(i) === step * (TOTAL_WEIGHT / 100)} onclick={() => setWeight(i, step)}>{step}%</button>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/each}
+      </div>
       <div class="rollout-total">
-        <span class:bad={total !== TOTAL_WEIGHT}>Total {total / 1000}%{total !== TOTAL_WEIGHT ? ' (must be 100%)' : ''}</span>
+        <span class:bad={total !== TOTAL_WEIGHT}>
+          Total {total / 1000}%{#if rest > 0}{' '}({rest / 1000}% left){:else if rest < 0}{' '}({-rest / 1000}% too much){/if}
+        </span>
+        {#if restTo != null && restTo >= 0}
+          <button class="link" onclick={putRest}>{rest > 0 ? 'put the rest on' : 'take it from'} {variationLabel(variations, restTo, type)}</button>
+        {/if}
         <button class="link" onclick={() => (serve.rollout.weights = evenWeights())}>split evenly</button>
       </div>
       </fieldset>
       {#if serve.rollout}
       {@const unitLabel = serve.rollout.bucketBy ?? (key ? `${key.kind}.${key.name}` : 'the key')}
       <div class="rollout-options">
-        {#if locked}
-          <span class="muted small" title={lockedTitle}>
-            by {unitLabel}{#if serve.rollout.seed != null}, seed {serve.rollout.seed}{/if}
-          </span>
-        {:else}
         <details class="bucketing">
-          <summary class="muted small" title={serve.rollout.seed != null ? "The seed of a past experiment: a new one is set by starting one" : ""}>by {unitLabel}{#if serve.rollout.seed != null}, seed {serve.rollout.seed}{/if}</summary>
-        <label>
+          <summary class="muted small">by {unitLabel}</summary>
+        <label title={locked ? lockedTitle : ''}>
           Bucket by
-          <select value={serve.rollout.bucketBy ?? ''} onchange={(e) => setBucketBy(e.currentTarget.value)}>
+          <select value={serve.rollout.bucketBy ?? ''} disabled={locked} onchange={(e) => setBucketBy(e.currentTarget.value)}>
             <option value="">{key ? `key attribute (${key.kind}.${key.name})` : '— choose a field —'}</option>
             {#each bucketFields(fields) as f}<option value="{f.kind}.{f.name}">{f.kind}.{f.name} · {f.type}</option>{/each}
           </select>
         </label>
         </details>
-        {/if}
       </div>
       {/if}
       {#if footer}<div class="rollout-footer">{@render footer()}</div>{/if}

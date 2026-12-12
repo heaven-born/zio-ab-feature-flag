@@ -9,7 +9,7 @@
   import RuleEditor from './RuleEditor.svelte'
   import ServeEditor from './ServeEditor.svelte'
 
-  let { project, env, name, changes } = $props()
+  let { project, env, name, changes, focus = null } = $props()
 
   let view = $state(null) // the feature from the server, with its saved flag
   let pending = $state(null) // a newer version from the server, while there are unsaved changes
@@ -68,6 +68,25 @@
   })
   // Collapse all / Expand all: each press (n) folds or unfolds every rule; one can still be toggled on its own
   let folding = $state({ collapsed: false, n: 0 })
+
+  // A rule linked to (?rule= in the address, from an experiment): scrolled to and lit up once the flag is shown
+  let focusTick = $state(0)
+  let focusedDefault = $state(false)
+  let focusedOnce = null // the rule already shown: live reloads of the flag do not scroll again
+  $effect(() => {
+    if (!focus || !view || !draft || focusedOnce === focus) return
+    focusedOnce = focus
+    untrack(() => {
+      focusTick++
+      if (focus === 'fallthrough') {
+        focusedDefault = true
+        setTimeout(() => {
+          document.querySelector('section.card.focused')?.scrollIntoView({ block: 'center' })
+          setTimeout(() => (focusedDefault = false), 1800)
+        }, 50)
+      }
+    })
+  })
   const fallthroughLocked = $derived(experiments.list.some((x) => x.rule === 'fallthrough' && x.status === 'running'))
 
   const type = $derived(view?.description.variation.type)
@@ -314,6 +333,7 @@
           bind:rule={draft.rules[i]}
           reach={unreachable[i] ?? null}
           {folding}
+          focused={!!focus && focus === rule.id && focusTick}
           labels={draft.rules.map((r, j) => r.description?.trim() || `Rule ${j + 1}`)}
           index={i}
           count={draft.rules.length}
@@ -331,7 +351,7 @@
       <button onclick={addRule}>+ Add rule</button>
     </section>
 
-    <section class="card">
+    <section class="card" class:focused={focusedDefault}>
       <h2>Default rule</h2>
       <p class="muted">Served when the flag is on and no rule matches.</p>
       <div class="serve-line">

@@ -25,7 +25,7 @@
   export function open(experiment = null) {
     again = experiment
     form = {
-      name: `${feature} · ${label}`,
+      name: label, // the rule's name (or Rule N, Default rule): the feature shows next to it anyway
       hypothesis: '',
       primary: metrics[0]?.metric ?? '',
       secondary: [],

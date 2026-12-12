@@ -1,7 +1,7 @@
 <script>
   import { untrack } from 'svelte'
   import { api, experimentHash, experimentsHash, featureHash } from './api.js'
-  import { defaultAudience, ruleLabel, shortDate, titleIfClipped } from './experiments.js'
+  import { defaultAudience, ruleLabel, shortDateTime, titleIfClipped } from './experiments.js'
 
   /** The experiments of a project in an environment, running and stopped, with a search: by name, feature, rule,
     * hypothesis or metric. `query`: from the address (q, status, feature, rule), so a rule can link to its own. */
@@ -13,6 +13,8 @@
   let status = $state(untrack(() => query.status ?? 'all'))
   const feature = $derived(query.feature ?? null)
   const rule = $derived(query.rule ?? null)
+  // The list as filtered now: an experiment opened from it links back to it
+  const filters = $derived({ q: search.trim(), status: status === 'all' ? '' : status, feature, rule })
 
   $effect(() => {
     changes
@@ -53,6 +55,9 @@
   }
 </script>
 
+{#if feature && rule}
+  <a href={featureHash(project, env, feature, rule)}>← back to the rule</a>
+{/if}
 <div class="page-head">
   <h1>Experiments <span class="muted env-title">of {project} in {env}</span></h1>
 </div>
@@ -85,10 +90,9 @@
     <tbody>
       {#each shown as x (x.id)}
         {@const s = current(x).snapshot}
-        <tr onclick={() => (location.hash = experimentHash(project, env, x.id))}>
+        <tr onclick={() => (location.hash = experimentHash(project, env, x.id, filters))}>
           <td>
-            <a class="name" href={experimentHash(project, env, x.id)}>{x.name}</a>
-            {#if x.hypothesis}<div class="muted small">{x.hypothesis}</div>{/if}
+            <a class="name" href={experimentHash(project, env, x.id, filters)}>{x.name}</a>
           </td>
           <td><span class="badge {x.status}">{x.status}</span></td>
           <td><a href={featureHash(project, env, x.feature)} onclick={(e) => e.stopPropagation()}>{x.feature}</a></td>
@@ -98,7 +102,7 @@
             {:else}<i class="muted" title="The default rule: the contexts no rule matches">everyone else</i>{/if}
           </td>
           <td>{x.metrics[0] ?? '—'}</td>
-          <td class="muted small">{shortDate(current(x).startedAt)}{#if current(x).stoppedAt} – {shortDate(current(x).stoppedAt)}{/if}</td>
+          <td class="muted small">{shortDateTime(current(x).startedAt)}{#if current(x).stoppedAt} – {shortDateTime(current(x).stoppedAt)}{/if}</td>
           <td>{x.iterations.length}</td>
         </tr>
       {/each}

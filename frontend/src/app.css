@@ -171,13 +171,19 @@ div.field-error { padding-left: 0; }
 .serve { flex: 1; min-width: 0; }
 .serve select { max-width: 100%; }
 .rollout { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: white; max-width: 620px; }
-.weight { display: grid; grid-template-columns: 90px 14px minmax(80px, 200px) minmax(60px, 1fr); gap: 8px; align-items: center; margin-bottom: 6px; }
+.weights { display: grid; grid-template-columns: 90px 14px minmax(0, max-content) 1fr; gap: 6px 8px; align-items: center; margin-bottom: 6px; }
+.weight { display: contents; }
+/* each variation starts a row of the grid, buttons or not (a running experiment has none) */
+.weight > input[type='number'] { grid-column: 1; }
+.share-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); margin-bottom: 10px; }
+.share-bar > div { height: 100%; transition: width 0.2s; }
+.share-bar > div + div { border-left: 2px solid #fff; }
+.weight .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .weight input { width: 90px; }
 .weight .variation-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* One slider per variation, beside its exact percentage */
 .weight input[type='number'] { transition: background-color 0.4s, border-color 0.4s; }
 .weight.flash input[type='number'] { background: #fff3bf; border-color: #fab005; transition: none; }
-.weight input[type='range'] { width: 100%; padding: 0; border: none; accent-color: var(--accent); }
 .rollout-total { display: flex; gap: 12px; align-items: center; margin: 4px 0 10px; font-size: 13px; }
 .rollout-total .bad { color: var(--bad); font-weight: 500; }
 .rollout-options { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; color: var(--muted); }
@@ -309,3 +315,8 @@ fieldset.lockable.inline:disabled > * { opacity: .65; }
 .rule-head .fold-summary { cursor: pointer; }
 .card-head { display: flex; align-items: baseline; gap: 12px; }
 .card-head .link { margin-left: auto; }
+.weight .steps { justify-self: start; }
+.weight .steps button { padding: 2px 8px; font-size: 12px; }
+
+/* A rule linked to from an experiment: lit up for a moment */
+.rule.focused, .card.focused { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent); transition: box-shadow 0.3s; }

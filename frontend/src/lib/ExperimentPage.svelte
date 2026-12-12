@@ -7,7 +7,7 @@
   import StopExperimentDialog from './StopExperimentDialog.svelte'
 
   /** An experiment: what it tests, its iterations (each with what it tested then) and the results of one, by a metric. */
-  let { project, env, id, changes } = $props()
+  let { project, env, id, changes, from = {} } = $props() // from: the list's filters, for the back link
 
   let experiment = $state(null)
   let metrics = $state([])
@@ -17,7 +17,9 @@
   let metric = $state('') // the primary one by default
   let results = $state(null)
   let resultsError = $state(null)
-  let editing = $state(null)
+  let editing = $state(null) // the edit form, in a dialog
+  let editDialog = $state()
+  let editError = $state(null)
   let stopDialog = $state()
   let startDialog = $state()
   let view = $state(null) // the experiment's feature, with its saved flag
@@ -111,6 +113,8 @@
       secondary: experiment.metrics.slice(1),
       control: String(last.snapshot.control)
     }
+    editError = null
+    editDialog.showModal()
   }
 
   async function saveEdit() {
@@ -122,14 +126,14 @@
         metrics: metricsList,
         ...(experiment.status === 'running' ? { control: Number(editing.control) } : {})
       })
-      editing = null
+      editDialog.close()
     } catch (e) {
-      error = e.message
+      editError = e.message
     }
   }
 </script>
 
-<a href={experimentsHash(project, env)}>← Experiments</a>
+<a href={experimentsHash(project, env, from)}>← Experiments</a>
 
 {#if error}<div class="alert error">{error}</div>{/if}
 
@@ -137,7 +141,7 @@
   <div class="page-head">
     <h1>{experiment.name} <span class="badge {experiment.status}">{experiment.status}</span></h1>
     <div class="spacer"></div>
-    {#if !editing}<button onclick={edit}>Edit</button>{/if}
+    <button onclick={edit}>Edit</button>
     {#if experiment.status !== 'running' && view}
       <button onclick={() => startDialog.open(experiment)} disabled={!!cannotRun}
         title={cannotRun ?? `Run it again, as iteration ${last.number + 1}`}>Run again</button>
@@ -151,8 +155,10 @@
     {/if}
   </div>
 
+  <dialog bind:this={editDialog} class="modal" onclose={() => (editing = null)}>
   {#if editing}
-    <section class="card">
+      <h2>Edit "{experiment.name}"</h2>
+      {#if editError}<div class="alert error">{editError}</div>{/if}
       <label class="field">Name <input bind:value={editing.name} /></label>
       <label class="field">Hypothesis <textarea rows="2" bind:value={editing.hypothesis}></textarea></label>
       <label class="field">
@@ -179,12 +185,12 @@
           </select>
         </label>
       {/if}
-      <div class="row">
+      <div class="modal-actions">
+        <button onclick={() => editDialog.close()}>Cancel</button>
         <button class="primary" disabled={!editing.name.trim()} onclick={saveEdit}>Save</button>
-        <button onclick={() => (editing = null)}>Cancel</button>
       </div>
-    </section>
   {/if}
+  </dialog>
 
   <dl class="experiment-meta">
     <dt>Hypothesis</dt><dd>{experiment.hypothesis || '—'}</dd>
@@ -211,7 +217,7 @@
       <dl class="experiment-meta">
         <dt>Rule</dt>
         <dd>
-          {ruleLabel(snapshot)}
+          <a href={featureHash(project, env, experiment.feature, experiment.rule)} title="This rule in the flag">{ruleLabel(snapshot)}</a>
           {#if snapshot.condition}<code class="small">{snapshot.condition}</code>
           {:else if defaultAudience(snapshot)}<span class="muted small">— {defaultAudience(snapshot)}</span>{/if}
           {#if run.stopReason === 'the rule was deleted'}<span class="muted small">(deleted)</span>{/if}
