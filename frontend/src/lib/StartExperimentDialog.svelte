@@ -1,12 +1,12 @@
 <script>
-  import { api, experimentHash } from './api.js'
+  import { api } from './api.js'
   import { keyField, variationLabel } from './flag.js'
   import { changeText, differences, ruleLabel, shortDate, snapshotOf, splitLabel } from './experiments.js'
 
   /** Starts an experiment on the saved rollout of a rule (its id, or 'fallthrough') of a flag: a new one, or a stopped
     * one again as its next iteration (`open(experiment)`). Shows what it will test, and what changed since the last
     * iteration. `config`: the saved flag; `fields`: the feature's; `metrics`: those published. `last`: the latest
-    * stopped experiment of the rule, which a new start points to. */
+    * stopped experiment of the rule: a start on the rule runs it again, with a different experiment offered instead. */
   let { project, env, feature, rule, label, config, fields, metrics, type, onstarted, last = null } = $props()
 
   let dialog
@@ -34,7 +34,7 @@
     }
     if (!served.includes(Number(form.control))) form.control = String(served[0] ?? 0)
     error = null
-    dialog.showModal()
+    if (!dialog.open) dialog.showModal()
   }
 
   // What it will test: the saved rule, with the control picked and, when reshuffled, a new seed
@@ -77,9 +77,15 @@
     <p class="muted small">
       Last ran {shortDate(lastOf(again).startedAt)} – {shortDate(lastOf(again).stoppedAt)} (iteration {lastOf(again).number}).
       {again.hypothesis || 'No hypothesis.'} Judged by {again.metrics.join(', ') || '—'}.
+      {#if last && again.id === last.id}
+        <button class="link small" onclick={() => open(null)}>Start a different experiment instead</button>
+      {/if}
     </p>
   {:else}
     <h2>Start an experiment on {label}</h2>
+    {#if last}
+      <button class="link small" onclick={() => open(last)}>← Run "{last.name}" again instead</button>
+    {/if}
     <p class="muted">Its rollout splits the audience of the rule; every unit counts with the variation it sees first.</p>
     <label class="field">Name <input bind:value={form.name} /></label>
     <label class="field">
@@ -149,12 +155,6 @@
     <div class="alert warn">The rule serves no percentage rollout now: give it one and save, then start.</div>
   {/if}
   {#if error}<div class="alert error">{error}</div>{/if}
-  {#if !again && last}
-    <p class="muted small">
-      This rule ran "{last.name}" before: run it again from
-      <a href={experimentHash(project, env, last.id)} onclick={() => dialog.close()}>its page</a>.
-    </p>
-  {/if}
   <div class="modal-actions">
     <button onclick={() => dialog.close()}>Cancel</button>
     <button class="primary" disabled={busy || !planned || primaryMisfit || (!again && (!form.name.trim() || !form.primary))} onclick={start}>

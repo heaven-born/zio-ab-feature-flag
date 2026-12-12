@@ -66,6 +66,8 @@
       }
     }, 400)
   })
+  // Collapse all / Expand all: each press (n) folds or unfolds every rule; one can still be toggled on its own
+  let folding = $state({ collapsed: false, n: 0 })
   const fallthroughLocked = $derived(experiments.list.some((x) => x.rule === 'fallthrough' && x.status === 'running'))
 
   const type = $derived(view?.description.variation.type)
@@ -298,12 +300,20 @@
     </details>
 
     <section class="card">
-      <h2>Rules</h2>
+      <div class="card-head">
+        <h2>Rules</h2>
+        {#if draft.rules.length > 0}
+          <button class="link small" onclick={() => (folding = { collapsed: !folding.collapsed, n: folding.n + 1 })}>
+            {folding.collapsed ? 'Expand all' : 'Collapse all'}
+          </button>
+        {/if}
+      </div>
       <p class="muted">Checked in order: the first rule that matches decides what is served.</p>
       {#each draft.rules as rule, i (rule._key)}
         <RuleEditor
           bind:rule={draft.rules[i]}
           reach={unreachable[i] ?? null}
+          {folding}
           labels={draft.rules.map((r, j) => r.description?.trim() || `Rule ${j + 1}`)}
           index={i}
           count={draft.rules.length}

@@ -21,10 +21,12 @@
     })
   }
 
+  // Better or worse as the metric goes: up, or down for one that should fall (returns, errors)
+  const lower = $derived(results.better === 'lower')
   function verdict(v) {
     if (v.control || v.pValue == null) return ''
     if (v.pValue >= 0.05) return 'flat'
-    return v.lift > 0 ? 'win' : 'loss'
+    return (v.lift > 0) !== lower ? 'win' : 'loss'
   }
 </script>
 
@@ -87,6 +89,8 @@
         {/each}
       </tbody>
     </table>
-    <p class="muted small">Significant at p &lt; 0.05 (a z-test, not corrected for peeking).</p>
+    <p class="muted small">
+      Significant at p &lt; 0.05 (a z-test, not corrected for peeking).{#if lower}{' '}Lower is better for {results.metric.metric}.{/if}
+    </p>
   {/if}
 {/each}

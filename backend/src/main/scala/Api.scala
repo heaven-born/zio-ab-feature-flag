@@ -138,6 +138,9 @@ object Api:
           .as(Errors(Nil))
       )
     },
+    Method.PUT / scope / "metrics" / string("name") / "better" -> handler { (p: String, e: String, name: String, request: Request) =>
+      respond(scoped(p, e).zip(body[MetricBetterBody](request)).flatMap((project, env, b) => analytics(_.setBetter(project, env, name, b.better))))
+    },
     Method.POST / scope / "events" -> handler { (p: String, e: String, request: Request) =>
       respond(scoped(p, e).zip(body[EventBatch](request)).flatMap((project, env, batch) => analytics(_.ingest(project, env, batch))).as(Errors(Nil)))
     },

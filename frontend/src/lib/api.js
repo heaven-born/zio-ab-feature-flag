@@ -57,6 +57,9 @@ export const api = {
   deleteSegment: (project, env, name) => request('DELETE', `${scope(project, env)}/segments/${e(name)}`),
   /** The metrics SDKs published, with their events of the last 7 days. */
   metrics: (project, env) => request('GET', `${scope(project, env)}/metrics`),
+  /** Which way a metric improves: 'higher' or 'lower'. */
+  setMetricBetter: (project, env, metric, better) =>
+    request('PUT', `${scope(project, env)}/metrics/${e(metric)}/better`, { better }),
   /** Experiments: all of them, or a feature's. */
   experiments: (project, env, feature) =>
     request('GET', `${scope(project, env)}/experiments${feature ? `?feature=${e(feature)}` : ''}`),

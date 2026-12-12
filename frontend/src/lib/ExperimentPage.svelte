@@ -50,6 +50,32 @@
     if (experiment && iteration != null && metric) loadResults(iteration, metric, changes)
   })
 
+  // Guardrails: the secondary metrics, read for each iteration shown: a variation that moves one the wrong way
+  let guardrails = $state([])
+  $effect(() => {
+    if (experiment && iteration != null) loadGuardrails(iteration, experiment.metrics.slice(1), changes)
+  })
+
+  async function loadGuardrails(iteration, secondary) {
+    const all = await Promise.all(
+      secondary.map((m) => api.experimentResults(project, env, id, iteration, m).catch(() => null))
+    )
+    guardrails = all.filter(Boolean).flatMap(guardrailWarnings)
+  }
+
+  /** The variations of a secondary metric's results that move it the wrong way: worse (p < 0.05), or probably worse
+    * (p < 0.1: a guardrail does not wait for proof). */
+  function guardrailWarnings(results) {
+    const lower = results.better === 'lower'
+    return results.results.filter((g) => g.sameUnit).flatMap((g) => {
+      const control = g.variations.find((v) => v.control)
+      return g.variations
+        .filter((v) => !v.control && v.pValue != null && v.lift != null && v.pValue < 0.1 && (v.lift > 0) === lower)
+        .map((v) => ({ metric: results.metric.metric, variation: v.variation, control: control?.variation, lift: v.lift,
+          pValue: v.pValue, sure: v.pValue < 0.05, lower }))
+    })
+  }
+
   async function loadResults(iteration, metric) {
     try {
       results = await api.experimentResults(project, env, id, iteration, metric)
@@ -223,6 +249,16 @@
         </select>
       </label>
     </div>
+    {#each guardrails as g}
+      <div class="alert warn small">
+        ⚠ <b>{g.metric}</b> {g.sure ? 'is worse' : 'is probably worse'} with
+        {variationLabel(snapshot?.variations ?? [], g.variation, type)} than with
+        {variationLabel(snapshot?.variations ?? [], g.control, type)}:
+        {g.lift > 0 ? '+' : ''}{(g.lift * 100).toFixed(1)}% (p {g.pValue < 0.001 ? '< 0.001' : `= ${g.pValue.toFixed(3)}`}){g.lower ? ', and lower is better' : ''}.
+        A secondary metric guards against harm: check it before rolling the variation out.
+        {#if metric !== g.metric}<button class="link small" onclick={() => (metric = g.metric)}>Show it</button>{/if}
+      </div>
+    {/each}
     {#if resultsError}<div class="alert error">{resultsError}</div>
     {:else if results && snapshot}<ResultsTable {results} variations={snapshot.variations} {type} />{/if}
   </section>

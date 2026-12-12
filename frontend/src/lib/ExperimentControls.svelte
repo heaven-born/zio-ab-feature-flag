@@ -42,7 +42,8 @@
     <StopExperimentDialog bind:this={stopDialog} project={ctx.project} env={ctx.env} experiment={mine.running} {type}
       onstopped={() => ctx.reload()} />
   {:else if serve.rollout}
-    <button class="small" onclick={() => startDialog.open()} disabled={!!blocked} title={blocked ?? 'Test the variations of this rollout: who converts more'}>
+    <button class="small" onclick={() => startDialog.open(lastRun)} disabled={!!blocked}
+      title={blocked ?? (lastRun ? `Runs "${lastRun.name}" again, as its next iteration (or start a different one)` : 'Test the variations of this rollout: who converts more')}>
       Start experiment
     </button>
   {/if}

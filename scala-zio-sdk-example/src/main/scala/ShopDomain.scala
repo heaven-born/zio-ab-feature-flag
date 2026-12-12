@@ -77,6 +77,8 @@ enum ShopMetrics[U, V](using ContextKind[U, ?], MetricValue[V]) extends Metric[U
   case CheckoutCompleted extends ShopMetrics[Customer, Unit]
   /** The total of an order, summed per customer. */
   case Revenue extends ShopMetrics[Customer, Double]
+  /** A customer returned an order: should not grow (lower is better, set on the Metrics page). */
+  case OrderReturned extends ShopMetrics[Customer, Unit]
 
 object ShopMetrics:
   given MetricFamily[ShopMetrics] = MetricFamily(values.toList)

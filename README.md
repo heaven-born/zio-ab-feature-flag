@@ -127,9 +127,10 @@ hypothesis, the metrics that judge it (the primary one first) and iterations.
   editor, and the server refuses a save that would change them or delete the rule; only the rule's name and the
   control can change. To change the rule: stop the experiment, edit and save the rule, start it again.
 - **Iterations.** Every start is an iteration, with a snapshot of what it tests: the rule's name and condition, the
-  variations, the split, the control, the unit, the seed. A stopped experiment runs again (*Run again*: on the rule, for
-  its last run, or on the experiment's page), as a new iteration, with *Reshuffle units* (a new seed) on by default. The start dialog shows what the iteration will test
-  and what changed since the last one; the rule shows what changed since its last run; an experiment's page shows
+  variations, the split, the control, the unit, the seed. A stopped experiment runs again as a new iteration: *Start
+  experiment* on a rule that ran one runs its last experiment again (a different experiment can be started instead,
+  for a new hypothesis), and *Run again* on an experiment's page runs that one, with *Reshuffle units* (a new seed) on by default. The start dialog shows what the iteration will test
+  and what changed since the last one; an experiment's page shows
   what each iteration changed.
 - **Rules above.** Contexts the targets and the rules above an experiment's rule match never reach it. Saving an
   edit above it that changes who reaches it (a rule added, changed, moved or deleted there) asks first, and starts its
@@ -139,6 +140,10 @@ hypothesis, the metrics that judge it (the primary one first) and iterations.
   without `?newIteration=true` that would is refused with 409. Saving a segment asks the same, when a rule above a running experiment (or its own rule)
   uses it and the edit changes who reaches it (`PUT …/segments/{name}?newIteration=true`). The default rule's audience reads "everyone except:
   …"; starting an experiment on it warns that every rule added above changes it.
+- **Guardrails.** The secondary metrics of an experiment guard against harm: its page warns when a variation moves
+  one the wrong way (worse at p < 0.05, probably worse at p < 0.1). Which way a metric improves is set on the Metrics
+  page (`PUT …/metrics/{name}/better`), not in the code: higher by default, lower for one that should fall
+  (returns, errors); publishing the metric again keeps it.
 - **Results** count each unit with the variation it saw first (intention-to-treat), whatever it saw after: units
   leaving the experiment, or seeing another variation, dilute the comparison but never skew it.
 - **Stop** it from the rule or from its page, picking a winner, which its rule can then serve instead of the rollout.

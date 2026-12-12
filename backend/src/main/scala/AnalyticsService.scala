@@ -1,6 +1,6 @@
 package org.bvakulenko.abff.backend
 
-import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, MetricDescription, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef}
+import org.bvakulenko.abff.rules.{Bucketing, EnvironmentName, EventBatch, FeatureDescription, FeatureName, FieldDescriptor, FlagConfig, MetricBetter, MetricDescription, MetricPublication, MetricValueType, ProjectName, Rollout, RuleRef}
 import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.{IO, Task, ZIO, ZLayer}
 
@@ -10,7 +10,7 @@ import scala.collection.mutable.ListBuffer
 
 /** A metric of a project in an environment, for the UI: as published, with its events of the last 7 days
   * (none when ClickHouse cannot be asked). */
-final case class MetricView(metric: String, unitKind: String, value: String, publishedAt: String, events7d: Option[Long])
+final case class MetricView(metric: String, unitKind: String, value: String, better: String, publishedAt: String, events7d: Option[Long])
 
 object MetricView:
   given JsonCodec[MetricView] = DeriveJsonCodec.gen
@@ -40,7 +40,13 @@ final case class VariationResult(
 final case class UnitResults(unitKind: String, sameUnit: Boolean, units: Long, mixed: Long, variations: List[VariationResult])
 
 /** The results of an iteration of an experiment, judged by a metric. */
-final case class IterationResults(experiment: Experiment, iteration: Int, metric: MetricDescription, results: List[UnitResults])
+/** Which way a metric improves: PUT .../metrics/{name}/better. */
+final case class MetricBetterBody(better: String)
+
+object MetricBetterBody:
+  given JsonCodec[MetricBetterBody] = DeriveJsonCodec.gen
+
+final case class IterationResults(experiment: Experiment, iteration: Int, metric: MetricDescription, better: String, results: List[UnitResults])
 
 object IterationResults:
   given JsonCodec[VariationResult] = DeriveJsonCodec.gen
@@ -93,17 +99,34 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
       _ <- ZIO.logInfo(s"Metrics of $project in $environment: ${publication.metrics.map(_.metric).mkString(", ")}")
     yield ()
 
-  private def described(project: ProjectName, environment: EnvironmentName): Task[List[(MetricDescription, String)]] =
+  /** Sets which way a metric improves (MetricBetter): publishing it again keeps it. */
+  def setBetter(project: ProjectName, environment: EnvironmentName, name: String, better: String): IO[ApiError | Throwable, MetricView] =
+    for
+      _ <- flags.existing(project, environment)
+      _ <- ZIO.when(!MetricBetter.all.contains(better))(ZIO.fail(ApiError.Invalid(List(s"Better is higher or lower, not '$better'"))))
+      found <- db.transaction { c =>
+                 val statement = c.prepareStatement("update metrics set better = ? where project = ? and environment = ? and name = ?")
+                 statement.setString(1, better)
+                 statement.setString(2, project.value)
+                 statement.setString(3, environment.value)
+                 statement.setString(4, name)
+                 statement.executeUpdate() > 0
+               }
+      _ <- ZIO.when(!found)(ZIO.fail(ApiError.NotFound(s"No metric '$name' in $project ($environment)")))
+      all <- metrics(project, environment)
+    yield all.find(_.metric == name).get
+
+  private def described(project: ProjectName, environment: EnvironmentName): Task[List[(MetricDescription, String, String)]] =
     db.transaction { c =>
       val statement = c.prepareStatement(
-        "select name, unit_kind, value_type, published_at from metrics where project = ? and environment = ? order by name"
+        "select name, unit_kind, value_type, better, published_at from metrics where project = ? and environment = ? order by name"
       )
       statement.setString(1, project.value)
       statement.setString(2, environment.value)
       val rows = statement.executeQuery()
-      val result = ListBuffer.empty[(MetricDescription, String)]
+      val result = ListBuffer.empty[(MetricDescription, String, String)]
       while rows.next() do
-        result += MetricDescription(rows.getString(1), rows.getString(2), rows.getString(3)) -> rows.getTimestamp(4).toInstant.toString
+        result += ((MetricDescription(rows.getString(1), rows.getString(2), rows.getString(3)), rows.getString(4), rows.getTimestamp(5).toInstant.toString))
       result.toList
     }
 
@@ -120,7 +143,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
                   )
                   .map(rows => Some(rows.map(r => r.metric -> r.events).toMap))
                   .catchAll(e => ZIO.logWarning(s"Cannot count metric events: ${e.getMessage}").as(None))
-    yield all.map((m, at) => MetricView(m.metric, m.unitKind, m.value, at, counts.map(_.getOrElse(m.metric, 0L))))
+    yield all.map((m, better, at) => MetricView(m.metric, m.unitKind, m.value, better, at, counts.map(_.getOrElse(m.metric, 0L))))
 
   /** Stores the events of a batch; a conversion is stored with the value 1. */
   def ingest(project: ProjectName, environment: EnvironmentName, batch: EventBatch): IO[ApiError | Throwable, Unit] =
@@ -166,7 +189,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
                .orElseFail(ApiError.NotFound(s"No iteration ${iteration.getOrElse("")} of ${experiment.name}"))
       all <- described(project, environment)
       name = metric.orElse(experiment.metrics.headOption).orElse(all.headOption.map(_._1.metric)).getOrElse("")
-      description <- ZIO.fromOption(all.map(_._1).find(_.metric == name))
+      (description, better, _) <- ZIO.fromOption(all.find(_._1.metric == name))
                        .orElseFail(ApiError.NotFound(s"No metric '$name' in $project ($environment)"))
       rows <- clickHouse.query[VariationRow](ResultsQuery, Map(
                 "project" -> project.value, "environment" -> environment.value, "feature" -> experiment.feature.value,
@@ -198,7 +221,7 @@ final class AnalyticsService(db: Db, clickHouse: ClickHouse, flags: FlagService)
             0,
             compare(Nil, description.value == MetricValueType.Conversion, expected, Some(run.snapshot.control))
           ))
-      IterationResults(experiment, run.number, description, results)
+      IterationResults(experiment, run.number, description, better, results)
 
   /** Each variation against the control (the rollout's, else the first variation with units): means, relative lift
     * with a 95% interval, two-sided z-test. A control no unit has seen yet is listed with 0 units, and nothing is

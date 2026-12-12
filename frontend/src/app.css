@@ -307,3 +307,5 @@ fieldset.lockable.inline:disabled > * { opacity: .65; }
 .rule-head .fold-summary { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .rule.collapsed .rule-head > .spacer { display: none; }
 .rule-head .fold-summary { cursor: pointer; }
+.card-head { display: flex; align-items: baseline; gap: 12px; }
+.card-head .link { margin-left: auto; }

@@ -8,6 +8,13 @@ import zio.json.{DeriveJsonCodec, JsonCodec}
   *  - `value`: MetricValueType: a conversion (it happened) or a number summed per unit. */
 final case class MetricDescription(metric: String, unitKind: String, value: String)
 
+/** Which way a metric improves (set on the server, not by SDKs): a guardrail warns when an experiment moves it the
+  * other way. */
+object MetricBetter:
+  val Higher = "higher"
+  val Lower = "lower"
+  val all: List[String] = List(Higher, Lower)
+
 object MetricDescription:
   given JsonCodec[MetricDescription] = DeriveJsonCodec.gen
 

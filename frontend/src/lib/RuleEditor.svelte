@@ -10,7 +10,8 @@
     rule = $bindable(), index = 0, count = 1, project, env, feature, fields, variations, type, segments, onmove, onremove,
     bare = false, // only the conditions: no title, moving, removing or serve
     reach = null, // when evaluation never gets to it: { reach: 'never' | 'shadowed', by }
-    labels = [] // how the rules of the flag are called, by index
+    labels = [], // how the rules of the flag are called, by index
+    folding = null // { collapsed, n }: Collapse all / Expand all, pressed n times
   } = $props()
 
   const kinds = $derived([...new Set(fields.map((f) => f.kind))])
@@ -23,7 +24,10 @@
   const takesFrom = $derived(bare ? [] : experiments?.above?.[index] ?? [])
 
   // Folded: only the condition and what the rule serves (the editors stay, hidden, with their state)
-  let collapsed = $state(false)
+  let collapsed = $state(untrack(() => folding?.collapsed ?? false))
+  $effect(() => {
+    if (folding?.n) collapsed = folding.collapsed
+  })
   const serves = $derived(
     rule.rollout
       ? rule.rollout.weights.filter((w) => w.weight > 0)
